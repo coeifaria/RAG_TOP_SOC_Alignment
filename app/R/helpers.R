@@ -1,0 +1,143 @@
+# Pure helper functions for the read-only TOP->SOC Suggestion Shiny App.
+# Loaded by app/app.R and app/tests/testthat/
+
+parse_soc_input <- function(raw_text) {
+  if (is.null(raw_text) || !nzchar(trimws(raw_text))) {
+    return(character(0))
+  }
+  toks <- unlist(strsplit(raw_text, "[,;\r\n]+"))
+  toks <- trimws(toks)
+  toks <- toks[nzchar(toks)]
+  unique(toks)
+}
+
+compute_soc_audit_state <- function(pool_gate, n_pos, cov, min_pos = 2L, min_cov = 0.10) {
+  if (identical(pool_gate, "not_evaluable")) {
+    return("not_evaluable")
+  }
+  if (!is.na(n_pos) && !is.na(cov) && n_pos >= min_pos && cov >= min_cov) {
+    return("supported")
+  }
+  "unsupported"
+}
+
+check_soc_list_rows <- function(top_data, entered_codes) {
+  codes <- unique(trimws(as.character(entered_codes)))
+  codes <- codes[nzchar(codes)]
+
+  sug <- top_data$suggestions
+  cov_df <- top_data$coverage
+  ranks_df <- top_data$candidate_rankings
+  panel_df <- top_data$panel
+  lma_df <- top_data$lma_audit
+  ph <- top_data$pool_header
+  titles <- top_data$occupation_titles
+  jzs <- top_data$job_zones
+
+  min_pos <- ph$lma_min_pos_threshold %||% 2L
+  min_cov <- ph$lma_min_cov_threshold %||% 0.10
+  pool_gate <- ph$pool_gate %||% "evaluable"
+
+  judged_codes <- if (!is.null(panel_df) && nrow(panel_df) > 0) panel_df$onetsoc_code else character(0)
+
+  out_rows <- lapply(codes, function(code) {
+    is_six <- grepl("^\\d{2}-\\d{4}$", code)
+    # Resolve matching 8-digit O*NET codes
+    matches_cov <- if (!is.null(cov_df) && nrow(cov_df) > 0) {
+      if (is_six) cov_df[cov_df$soc6 == code, , drop = FALSE] else cov_df[cov_df$onetsoc_code == code, , drop = FALSE]
+    } else {
+      data.frame()
+    }
+
+    if (nrow(matches_cov) > 0) {
+      # Pick highest coverage detailed code if 6-digit rolled up
+      best <- matches_cov[order(-matches_cov$weighted_task_coverage_V1V2, -matches_cov$n_positive), , drop = FALSE][1, ]
+      det_code <- best$onetsoc_code
+      audit_st <- compute_soc_audit_state(pool_gate, best$n_positive, best$weighted_task_coverage_V1V2, min_pos, min_cov)
+      return(data.frame(
+        entered_code = code,
+        resolved_onetsoc = det_code,
+        title = best$occupation_title,
+        job_zone = as.integer(best$job_zone),
+        status = "judged",
+        weighted_coverage_pct = round(best$weighted_task_coverage_V1V2 * 100, 1),
+        positives = as.integer(best$n_positive),
+        stable_positives = as.integer(best$stable_positives),
+        audit_state = audit_st,
+        flags = ifelse(is.na(best$flags), "", best$flags),
+        retrieval_rank_summary = paste0("tb_im=#", best$rank_task_best_im, ", RRF=#", best$rank_rrf),
+        stringsAsFactors = FALSE
+      ))
+    }
+
+    # Not judged -> look up in candidate_rankings
+    matches_rk <- if (!is.null(ranks_df) && nrow(ranks_df) > 0) {
+      if (is_six) ranks_df[ranks_df$soc6 == code, , drop = FALSE] else ranks_df[ranks_df$onetsoc_code == code, , drop = FALSE]
+    } else {
+      data.frame()
+    }
+
+    if (nrow(matches_rk) > 0) {
+      best_r <- matches_rk[order(matches_rk$rank_task_best_im), , drop = FALSE][1, ]
+      return(data.frame(
+        entered_code = code,
+        resolved_onetsoc = best_r$onetsoc_code,
+        title = best_r$title,
+        job_zone = as.integer(best_r$job_zone),
+        status = "not judged",
+        weighted_coverage_pct = NA_real_,
+        positives = NA_integer_,
+        stable_positives = NA_integer_,
+        audit_state = if (identical(pool_gate, "not_evaluable")) "not_evaluable" else "not_judged",
+        flags = if (!is.na(best_r$job_zone) && best_r$job_zone >= 4L) "Job Zone >= 4" else "",
+        retrieval_rank_summary = paste0(
+          "tb_im=#", best_r$rank_task_best_im,
+          ", tb_im_nohub=#", best_r$rank_task_best_im_nohub,
+          ", RRF=#", best_r$rank_rrf,
+          ", plo_max=#", best_r$rank_mean_plo_max
+        ),
+        stringsAsFactors = FALSE
+      ))
+    }
+
+    # Unknown code
+    t_val <- if (code %in% names(titles)) titles[[code]] else "Unknown / not in O*NET 31.0 Core Task set"
+    jz_val <- if (code %in% names(jzs)) as.integer(jzs[[code]]) else NA_integer_
+    data.frame(
+      entered_code = code,
+      resolved_onetsoc = code,
+      title = t_val,
+      job_zone = jz_val,
+      status = "not judged",
+      weighted_coverage_pct = NA_real_,
+      positives = NA_integer_,
+      stable_positives = NA_integer_,
+      audit_state = "not_in_inventory",
+      flags = "",
+      retrieval_rank_summary = "",
+      stringsAsFactors = FALSE
+    )
+  })
+
+  checked_df <- if (length(out_rows) > 0) dplyr::bind_rows(out_rows) else {
+    data.frame(
+      entered_code = character(0), resolved_onetsoc = character(0), title = character(0),
+      job_zone = integer(0), status = character(0), weighted_coverage_pct = numeric(0),
+      positives = integer(0), stable_positives = integer(0), audit_state = character(0),
+      flags = character(0), retrieval_rank_summary = character(0), stringsAsFactors = FALSE
+    )
+  }
+
+  # Suggested SOCs NOT in the entered list (match either 8-digit or 6-digit)
+  entered_upper <- toupper(codes)
+  not_on_list <- if (!is.null(sug) && nrow(sug) > 0) {
+    keep <- !(toupper(sug$onetsoc_code) %in% entered_upper | toupper(sug$soc6) %in% entered_upper)
+    sug[keep, , drop = FALSE]
+  } else {
+    sug
+  }
+
+  list(checked = checked_df, not_on_list = not_on_list)
+}
+
+`%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
