@@ -1,0 +1,104 @@
+{
+  "run_id": "run_006",
+  "round": 6,
+  "experiment": "Program and Course-Level Learning Outcomes aligned to O*NET Detailed Work Activities and occupation-specific Core Tasks",
+  "prompt_version": "pca_dwa_v1.0",
+  "baseline_rounds": ["run_001", "run_002", "run_004", "run_005"],
+  "conditions": {
+    "A": "PLO (4 verified program learning objectives) -> DWAs; independent per-SOC prompts; Round 4/5 judgments never shown to the judge",
+    "B": "verified course-level evidence -> DWAs; independent of A",
+    "C": "verified course-level evidence -> Core Tasks; independent prompt construction, never copied from B",
+    "baseline": "Round 4 Condition B: PLO -> Core Tasks (unchanged, read-only)"
+  },
+  "research_questions": {
+    "RQ1": "does DWA matching align more meaningfully than Core Task matching?",
+    "RQ2": "does DWA wording preserve occupational distinctions or create false positives?",
+    "RQ3": "does course-level curriculum evidence beat program-level objectives?",
+    "RQ4": "can DWA matches help identify relevant Core Tasks without transferring credit?"
+  },
+  "shares_with_prior_rounds": [
+    "the same 10 shortlisted SOCs (no new candidate discovery)",
+    "the Pest Control Advisor Certificate of Achievement and its four verified PLOs",
+    "Round 4 Condition B task coverage and task judgments (read-only)",
+    "Round 5 Skill and Knowledge Alignment (read-only)",
+    "judge openai/gpt-6-luna, temperature 0 primary / 0.3 reliability re-draw",
+    "verbatim-evidence validation for every positive judgment",
+    "$2.00 cumulative API cap tracked in cache/api_usage.jsonl"
+  ],
+  "changes_from_prior_rounds": [
+    "new evaluation target: unique occupation-DWA pairs (deduplicated, judged once per condition)",
+    "new evidence source for conditions B and C: official Madera Community College catalog course records",
+    "no native O*NET DWA importance exists; unweighted DWA alignment is primary, any task-derived weight is a separately labelled sensitivity measure",
+    "no credit may transfer between a DWA and its linked Core Tasks; the link is diagnostic only"
+  ],
+  "dwa_scoring": {
+    "primary": "unweighted DWA alignment = sum(credit) / n_unique_occupation_DWAs",
+    "labels": {"direct": 1.0, "partial": 0.5, "none": 0.0, "uncertain": 0.0},
+    "native_importance": false,
+    "native_importance_note": "O*NET has no occupation-specific DWA importance rating. A task-derived weight, if reported, is aggregated from linked Core Task IM ratings with the allocation documented and reported separately; it is never called a native O*NET DWA importance rating.",
+    "dedupe_rule": "one judgment per (onetsoc_code, dwa_element_id) per condition, regardless of how many tasks or hierarchy paths link to it"
+  },
+  "dwa_task_consistency_classes": [
+    "task_confirmed",
+    "task_partially_supported",
+    "dwa_only",
+    "topical_only",
+    "insufficient_evidence"
+  ],
+  "dwa_task_consistency_note": "diagnostic classification only; never numeric credit; Round 4 task coverage is never modified",
+  "program_identity": {
+    "status": "resolved",
+    "college": "Madera Community College",
+    "coci_control_number": "43705",
+    "major_code": "M.8281.CA",
+    "catalog_edition": "2026-2027",
+    "catalog_page": 182,
+    "anchors": [
+      "catalog program index page 85 lists 'M.8281.CA | Pest Control Advisor'",
+      "catalog page 182 requirement table matches the screenshot's five groups and units exactly",
+      "all four PLOs transcribed verbatim at PDF p.182 in an independent extraction (out/madera/outcomes.csv)",
+      "COCI program record 43705 matched by title, award, 42 units and license-oriented TOP 0103.10"
+    ],
+    "excluded_candidates": {
+      "REEDLEY": "major code R.1075.CA, program on catalog p.262, includes PLS 2L in Crop Health",
+      "MERCED": "major code 01052.CT, entirely different AGPS/AGAS course structure, no PLS/EH/AS courses in COCI"
+    },
+    "unresolved_note": "identity resolved for this dataset only; it does not retroactively change earlier rounds' 'unverified' flags"
+  },
+  "course_evidence": {
+    "registry": "PerkinsVDashboard/data/COCI-Course-Export-2026-07-24.csv (official COCI course registry)",
+    "content_source": "Madera Community College catalog 2026-2027 (official college catalog), extracted course descriptions with PDF page provenance",
+    "cor_status": "course outlines of record not present in the project and not retrieved; recorded as unavailable",
+    "hierarchy": [
+      "course_objective_or_learning_outcome",
+      "course_content",
+      "assessment_evidence",
+      "catalog_description"
+    ],
+    "hierarchy_rule": "tiers are not equally strong; a topic appearing in course content or a catalog description does not by itself establish a demonstrated competency; direct credit requires evidence of the activity itself",
+    "title_only_rule": "title-only rows are recorded but excluded from substantive scoring"
+  },
+  "curriculum_structure": {
+    "groups_from_source": ["G01", "G02", "G03", "G04", "G05"],
+    "group_interpretation": {
+      "G01": "all listed courses equal the published group total -> required for all pathways",
+      "G02": "all listed courses equal the published group total -> required for all pathways",
+      "G03": "all listed courses equal the published group total -> required for all pathways",
+      "G04": "all listed courses equal the published group total -> required for all pathways",
+      "G05": "course_selection_unspecified_in_screenshot: 11 listed courses for 12 published units, selection rule not visible -> conditional/elective, guaranteed coverage unresolved"
+    },
+    "guaranteed_vs_conditional": "required = courses in groups whose listed units equal the published group total; conditional = G05 electives; the union of all listed courses is NEVER treated as guaranteed",
+    "units_as_weights": false
+  },
+  "pilot_socs": ["19-1013.00", "37-2021.00", "19-1031.00", "37-3012.00"],
+  "pilot_note": "the four occupations specified by the Round 6 brief (research, structural pest control, conservation, physical application)",
+  "reliability_sample": ["19-1013.00", "37-2021.00"],
+  "reliability_draw_settings": {
+    "draw": 2,
+    "temperature": 0.3,
+    "note": "byte-identical inputs, cache_salt only changes the local cache key"
+  },
+  "no_grouped_prompt": true,
+  "no_composite": "PLO, DWA, Task, Skill and Knowledge metrics are reported separately; no arbitrary composite",
+  "no_cross_condition_caching": "a cached response is reused only when the experimental prompt and evidence packet are materially identical"
+}

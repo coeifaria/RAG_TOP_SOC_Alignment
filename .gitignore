@@ -1,0 +1,13 @@
+# credentials — never commit
+.Renviron
+.env
+.env.*
+
+# generated artifacts
+cache/
+outputs/
+reports/
+__pycache__/
+*.pyc
+.Rhistory
+.RData

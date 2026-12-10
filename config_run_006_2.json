@@ -1,0 +1,121 @@
+{
+  "run_id": "run_006_2",
+  "name": "positive-control validation and task-matching rubric calibration",
+  "prompt_version": "pca_rubric_calib_v1.0",
+  "judge": "openai/gpt-6-luna",
+  "embedding_model_unchanged": "voyageai/voyage-4-large",
+  "temperature_primary": 0.0,
+  "temperature_reliability": 0.3,
+  "objective": "test whether the strict Round 6.1 rubric distinguishes documented occupational competencies from supporting knowledge and topical similarity, or has become systematically insensitive",
+  "programs": {
+    "EH": {
+      "program_key": "madera_m1061ca",
+      "institution": "Madera Community College",
+      "title": "Environmental Horticulture",
+      "award": "Certificate of Achievement",
+      "major_code": "M.1061.CA",
+      "coci_control_number": "39858",
+      "coci_title": "Environmental Horticulture",
+      "coci_award": "Certificate of Achievement requiring 8S/12Q to fewer than 16S/24Q units",
+      "coci_top_code": "0109.00* Horticulture",
+      "coci_cip_code": "01.0601 Applied Horticulture/Horticulture Operations, General",
+      "coci_units_cert": "12.00-12.00/12.00-12.00",
+      "coci_approved_date": "2020-07-16",
+      "catalog": "Madera Community College Catalog 2026-2027",
+      "catalog_pages": "154-155",
+      "transcript_dir": "PerkinsVDashboard/parallel_catalogs/vlm_pilot/transcripts_full/madera_2026-2027",
+      "role": "positive control: learning outcomes written as explicit occupational actions",
+      "boundary_rule": "certificate block starts at the heading 'Environmental Horticulture - Major #M.1061.CA' on page 154; the preceding Associate in Science (M.1061.AS, 8 outcomes, 28-unit agriculture core, 40 total units, COCI 39794) must contribute nothing",
+      "required_courses": ["EH 30", "EH 37", "EH 43", "EH 48"]
+    },
+    "PCA": {
+      "program_key": "pca_m8281ca",
+      "institution": "Madera Community College",
+      "title": "Pest Control Advisor",
+      "award": "Certificate of Achievement",
+      "major_code": "M.8281.CA",
+      "coci_control_number": "43705",
+      "coci_title": "Pest Control Advisor",
+      "coci_award": "Certificate of Achievement requiring 30S/45Q to fewer than 60S/90Q units",
+      "coci_top_code": "0103.10* Agricultural Pest Control Adviser and Operator (Licensed)",
+      "coci_cip_code": "01.1105 Plant Protection and Integrated Pest Management",
+      "coci_units_cert": "42.00-42.00/44.00-44.00",
+      "coci_approved_date": "2024-01-04",
+      "catalog": "Madera Community College Catalog 2026-2027",
+      "catalog_pages": "182-183",
+      "role": "contrast program: outcomes predominantly express understanding/summarising/articulating",
+      "plo_source": "outputs/program_profile.json (verified in Rounds 1-6.1, unchanged)"
+    }
+  },
+  "conditions": {
+    "A1": {"program": "EH", "rubric": "strict", "evidence": "plo_only"},
+    "A2": {"program": "EH", "rubric": "calibrated", "evidence": "plo_only"},
+    "B1": {"program": "PCA", "rubric": "strict", "evidence": "plo_only"},
+    "B2": {"program": "PCA", "rubric": "calibrated", "evidence": "plo_only"}
+  },
+  "condition_notes": {
+    "A1": "primary experiment; PLOs only; strict rubric is the Round 6.1 rubric byte-for-byte",
+    "A2": "primary experiment; PLOs only; calibrated action-based rubric",
+    "B1": "primary experiment; PLOs only; strict rubric",
+    "B2": "primary experiment; PLOs only; calibrated action-based rubric",
+    "A3": "optional sensitivity only: EH PLOs + the four required course descriptions under the Round 6.1 fixed evidence rule, calibrated rubric; reported separately and never merged with the primary experiment",
+    "SYN": "synthetic calibration checks: explicitly synthetic PLOs, never attributed to Madera, never entering production Task Coverage, reported separately"
+  },
+  "primary_evidence_rule": "PLOs only in conditions A1/A2/B1/B2. Course descriptions, program titles and occupation titles are never evidence in the primary experiment. The official SOC title and description are supplied identically to both rubrics of a program-occupation pair as context only.",
+  "socs": {
+    "strong_alignment_candidates": ["37-3011.00", "37-1012.00", "37-3013.00", "17-1012.00"],
+    "related_but_functionally_different": ["37-2021.00", "37-3012.00", "19-1013.00", "45-2092.00"],
+    "distant_negative_controls": ["13-2011.00", "15-1252.00"]
+  },
+  "soc_verification": "every code and title must exist in cache/onet31.sqlite occupation_data and carry eligible Core Tasks in outputs/onet_items.csv",
+  "pilot_socs": ["37-3011.00", "37-3013.00", "37-2021.00", "19-1013.00"],
+  "labels": {
+    "direct": 1.0,
+    "partial": 0.5,
+    "supporting_knowledge": 0.0,
+    "topical_similarity": 0.0,
+    "none": 0.0,
+    "uncertain": 0.0
+  },
+  "rubric_contrast": {
+    "strict": "Round 6.1 rubric imported byte-for-byte from scripts/51_selectivity_evaluate.py::RUBRIC (the prompt record actually used), not paraphrased from any instruction",
+    "calibrated": "action-based rubric separating 'does the curriculum formally document the intended competency' from 'has an individual student demonstrated occupational proficiency'; this experiment evaluates the first question and must not demand proof of individual workplace performance"
+  },
+  "evidence_requirements": {
+    "positive_needs": ["program_id", "onetsoc_code", "task_id", "full task statement", "task importance", "supporting_plo_ids", "verbatim evidence quote", "supported occupational action", "supported object or subject", "occupational context", "missing requirements", "classification", "credit", "detailed explanation"],
+    "never_credited": ["program title alone", "industry terminology", "general knowledge", "generic transferable abilities", "claim that a program normally prepares workers for an occupation", "inferences from courses not supplied in the condition"],
+    "validation": "quotes must be verbatim substrings of a cited PLO; PLO ids must belong to that program; positives must name action, object and context and state what remains missing"
+  },
+  "positive_control_probe": {
+    "selection": "deterministic regex over eligible Core Task text, no LLM",
+    "groups": ["candidate_positive_control", "candidate_boundary_case"],
+    "human_labels": "left blank by design",
+    "note": "candidates are not predetermined true positives and are never used to manufacture an accuracy statistic"
+  },
+  "synthetic": {
+    "enabled": true,
+    "label": "SYN",
+    "rule": "synthetic PLOs are marked synthetic everywhere, never attributed to Madera Community College, never enter production Task Coverage, reported separately"
+  },
+  "reliability": {
+    "selection": "per condition (A1, A2, B1, B2) three SOCs: (i) the SOC with the most positive judgments, (ii) the SOC with the most uncertain labels, (iii) negative control 13-2011.00; deduplicated, ordered by condition then SOC",
+    "byte_identical": "evidence and prompt bytes identical to the primary call; only temperature (0.3) and cache salt differ",
+    "independent_calls": "cache_salt 'draw2' forces a fresh API call, never a cached replay",
+    "measures": ["exact label agreement", "positive-vs-nonpositive agreement", "positive-label retention", "direct-to-partial transitions", "partial-to-knowledge transitions", "weighted Task Coverage variation", "disagreements by program and SOC"],
+    "reporting": "denominators and class prevalence reported; zero-credit categories never collapsed"
+  },
+  "budget": {
+    "incremental_cap_usd": 0.30,
+    "incremental_base_usd": 0.442095,
+    "cumulative_project_cap_usd": 2.0,
+    "stop_rule": "stop issuing new calls when (cumulative - base) would exceed the incremental cap; finish deterministic analysis and label incomplete conditions honestly"
+  },
+  "coverage_formula": "TaskCoverage = sum(task importance * credit) / sum(task importance) over the identical eligible Core Task inventory, per program per rubric; programs never combined; no Task/DWA/Skill/Knowledge composite",
+  "constraints": {
+    "no_mass_catalog_extraction": true,
+    "no_embedding_redesign": true,
+    "no_composite_scores": true,
+    "preserve_rounds_1_to_6_1": true,
+    "agents_md_restricted": "documented restriction: agents.md write approval timed out in Round 6; do not retry it, update README.md and docs/RESEARCH_STATE.md instead"
+  }
+}

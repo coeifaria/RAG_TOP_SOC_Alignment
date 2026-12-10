@@ -1,0 +1,129 @@
+{
+  "run_id": "run_006_3",
+  "name": "occupational action-object-context validation",
+  "prompt_version": "pca_aoc_v1.0",
+  "judge": "openai/gpt-6-luna",
+  "embedding_model_unchanged": "voyageai/voyage-4-large",
+  "temperature_primary": 0.0,
+  "temperature_adjudication": 0.0,
+  "temperature_reliability": 0.3,
+  "objective": "correct cross-domain partial-credit leakage by requiring action, occupational object and professional context to align, while preserving legitimate action-and-object matches",
+  "baseline": {
+    "source": "outputs/run_006_2 (immutable)",
+    "strict_positives": {"EH": 23, "PCA": 0},
+    "calibrated_positives": {"EH": 31, "PCA": 1},
+    "eh_calibrated_pooled_coverage": 0.114225,
+    "pca_calibrated_pooled_coverage": 0.003327,
+    "reliability_exact_pct": 75.1,
+    "reliability_positive_retention_pct": 91.3,
+    "api_cost_usd": 0.138646,
+    "cumulative_usd": 0.580741
+  },
+  "known_false_positive_cases": [
+    {"soc": "15-1252.00", "task_id": "21662",
+     "problem": "client-needs evaluation and cost estimation in landscape design is not analysis of software requirements or software-design feasibility",
+     "expected": "no credit unless software-development competency is documented"},
+    {"soc": "15-1252.00", "task_id": "21665",
+     "problem": "general client contact is not consultation on technical software projects, status, proposals or maintenance",
+     "expected": "generic client contact alone insufficient; do not overread 'such as' examples as mandatory"},
+    {"soc": "13-2011.00", "task_id": "21519",
+     "problem": "estimating the cost of a landscape project is not analyzing business financial operations, revenues, commitments and projections",
+     "expected": "shared word 'cost' does not establish the competency"}
+  ],
+  "case_rule": "these are audit concerns, NOT permission to exclude occupations; no SOC-specific exclusion lists and no hard-coded expected labels may appear in scoring code",
+  "programs": {
+    "EH": {"program_key": "madera_m1061ca", "title": "Environmental Horticulture",
+            "major_code": "M.1061.CA", "coci_control_number": "39858",
+            "n_plos": 7,
+            "plo_source": "outputs/run_006_2/program_learning_objectives.csv"},
+    "PCA": {"program_key": "pca_m8281ca", "title": "Pest Control Advisor",
+            "major_code": "M.8281.CA", "coci_control_number": "43705",
+            "n_plos": 4,
+            "plo_source": "outputs/program_profile.json (via run_006_2 copy)"}
+  },
+  "plo_boundary": "the Environmental Horticulture A.S. propagation outcome must never appear; only the seven certificate outcomes",
+  "task_inventory": "outputs/run_006_2/soc_task_inventory.csv -- identical 157 eligible Core Tasks, same importance, same denominators",
+  "socs": {
+    "strong_alignment_candidates": ["37-3011.00", "37-1012.00", "37-3013.00", "17-1012.00"],
+    "related_but_functionally_different": ["37-2021.00", "37-3012.00", "19-1013.00", "45-2092.00"],
+    "distant_negative_controls": ["13-2011.00", "15-1252.00"]
+  },
+  "controls_stay_scored": "negative-control Task rows remain in denominators; zero must be explained by changed judgments, never forced by exclusion",
+  "comparisons": {
+    "A_baseline": "saved Round 6.2 calibrated judgments, unchanged, read-only",
+    "B_structured_correction": "action-object-context two-stage rubric over the same evidence",
+    "C_independent_adjudication": "fresh API call with no access to previous labels or explanations on the disagreement subset"
+  },
+  "two_stage": {
+    "stage1": "evidence extraction: task action/object/purpose/essential components + PLO action/object/context/specificity/verbatim evidence; no credit assigned; previous labels never shown",
+    "stage2": "competency alignment decision applying the AOC rubric; must address same central activity, object match, context appropriateness, meaningful component vs generic analogy, and unsupported requirements",
+    "conflict_rule": "if stage-1 structure contradicts a positive stage-2 proposal, record the inconsistency and route to review: validated_classification = uncertain, credit 0.0 -- never silently grant credit",
+    "deterministic_validator": "positive credit requires principal_action_alignment in {exact, substantive_equivalent, component}, object_alignment in {exact, occupationally_equivalent, meaningful_subcomponent}, context_alignment compatible (partially_compatible only for partial), evidence specificity explicit_action (direct) or explicit_component (partial), supported requirement ids non-empty and disjoint from missing ids, and cross_domain_transfer=yes only when object_alignment is exact or occupationally_equivalent"
+  },
+  "alignment_matrix": {
+    "principal_action_alignment": ["exact", "substantive_equivalent", "component", "generic_analogy", "unsupported", "uncertain"],
+    "object_alignment": ["exact", "occupationally_equivalent", "meaningful_subcomponent", "different_domain", "unsupported", "uncertain"],
+    "context_alignment": ["compatible", "partially_compatible", "conflicting", "unspecified", "uncertain"],
+    "evidence_specificity": ["explicit_action", "explicit_component", "knowledge_only", "topical_only", "none"],
+    "cross_domain_transfer": ["yes", "no", "uncertain"],
+    "classifications": ["direct", "partial", "supporting_knowledge", "topical_similarity", "none", "uncertain"]
+  },
+  "labels": {"direct": 1.0, "partial": 0.5, "supporting_knowledge": 0.0,
+              "topical_similarity": 0.0, "none": 0.0, "uncertain": 0.0},
+  "partial_requirements": [
+    "action-level competency, not knowledge",
+    "appropriate occupational object",
+    "compatible purpose or context",
+    "substantive part of the Task, not a generic preliminary step",
+    "unsupported requirements recorded by id"
+  ],
+  "transfer_rule": "different domains do not automatically imply no alignment, but credit requires the documented competency to cover the substantive action AND object required by the Task; explain why transfer is or is not justified",
+  "sampling": {
+    "unit": "(program_id, onetsoc_code, task_id), deduplicated",
+    "reasons": [
+      "positive_calibrated_6_2",
+      "strict_only_positive_rejected_by_calibration",
+      "positive_on_negative_control",
+      "stratified_zero_credit",
+      "clear_action_oriented_positive_control",
+      "ambiguous_partial",
+      "high_task_importance",
+      "positive_failed_to_reproduce"
+    ],
+    "zero_credit_strata": ["strong_alignment_candidates", "related_but_functionally_different", "distant_negative_controls"],
+    "note": "previous positives are not assumed valid and previous negatives are not assumed correct"
+  },
+  "positive_control_topics": ["landscape installation and construction", "landscape and turf maintenance",
+    "irrigation analysis and repair", "pruning and trimming", "mowing", "landscape design",
+    "site measurement", "client cost estimates", "plant identification", "retail nursery activities"],
+  "counterfactual": {
+    "label": "SYNTHETIC_CTF",
+    "groups": ["design", "analysis", "maintenance", "supervision"],
+    "rule": "matched statements hold the general action constant and change the occupational object; plus matched pairs built from actual O*NET Task statements; explicitly synthetic, never attributed to a college, never entering official Task Coverage",
+    "expected_behavior": "same-action/different-object pairs must not receive credit; genuine same-object pairs may"
+  },
+  "reliability": {
+    "sample": "pairs covering previously positive, newly positive, removed positive, negative-control, ambiguous and clear positive-control cases; deterministic selection rule recorded in the manifest",
+    "identical_inputs": "byte-identical packets, separate API calls (cache salt draw2), temperature 0.3",
+    "measures": ["exact classification agreement", "positive-vs-zero-credit agreement",
+                  "positive-label retention", "direct/partial agreement",
+                  "false-positive recurrence in distant controls",
+                  "weighted Task Coverage difference", "label transitions",
+                  "disagreements by occupation"],
+    "caveat": "greater agreement does not establish greater accuracy; prevalence and denominators reported"
+  },
+  "budget": {
+    "incremental_cap_usd": 0.20,
+    "incremental_base_usd": 0.580741,
+    "cumulative_project_cap_usd": 2.0,
+    "stop_rule": "stop paid evaluation at either cap and emit a clearly labelled partial report"
+  },
+  "coverage_formula": "sum(task importance * credit) / sum(task importance), identical denominators to Rounds 4-6.2",
+  "constraints": {
+    "no_embedding_rebuild": true, "no_retrieval_expansion": true,
+    "no_occupation_exclusion_lists": true, "no_hardcoded_expected_labels": true,
+    "no_composite": true, "preserve_rounds_1_to_6_2": true,
+    "synthetic_never_in_coverage": true,
+    "agents_md_restricted": "documented: agents.md write approval timed out in Round 6; update README.md and docs/RESEARCH_STATE.md instead"
+  }
+}

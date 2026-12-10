@@ -1,0 +1,24 @@
+{
+  "run_id": "run_002",
+  "round": 2,
+  "experiment": "hierarchical GWA-IWA-DWA-task alignment",
+  "shares_with_run_001": [
+    "program (pca_m8281ca) and its four verified learning objectives",
+    "embedding model and cached vectors",
+    "the same 10 shortlisted SOCs (Round 1 retrieval order)",
+    "eligibility rules: Core tasks; GWA importance >= 3.0",
+    "rubric, item labels, 0-10 anchors, generation settings",
+    "judge model openai/gpt-6-luna"
+  ],
+  "changes_from_run_001": [
+    "evidence presented as GWA > IWA > DWA > Task instead of two flat lists",
+    "one independent session per SOC only (no grouped prompt this round)",
+    "additional 'inconsistencies' output field for cross-level conflicts",
+    "hierarchy-constrained sensitivity coverage metric"
+  ],
+  "prompt_version": "pca_hier_v1.0",
+  "pilot_socs": ["37-2021.00", "37-3012.00"],
+  "primary_metric": "combined_coverage = (task credits + GWA credits) / (n_tasks + n_gwas)",
+  "sensitivity_metric": "gwa credit capped at the mean credit of its eligible descendant core tasks",
+  "no_grouped_prompt": true
+}

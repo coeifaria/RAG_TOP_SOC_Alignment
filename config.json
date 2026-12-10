@@ -1,0 +1,63 @@
+{
+  "run_id": "run_001",
+  "dry_run": false,
+  "models": {
+    "embedding": "voyageai/voyage-4-large",
+    "judge": "openai/gpt-6-luna",
+    "second_embedding": null,
+    "second_judge": null
+  },
+  "budget": {
+    "max_run_cost_usd": 100.0,
+    "currency": "USD",
+    "ceiling_note": "original $2.00 cumulative cap lifted by user instruction on 2026-11-02 (\"the ceiling is unlimited\"); spend remains recorded in cache/api_usage.jsonl and reported every run; Rounds 1-6.3 all executed under the original $2.00 cap"
+  },
+  "retrieval": {
+    "top_k_per_objective_task": 8,
+    "top_k_per_objective_gwa": 8,
+    "candidate_socs": 30,
+    "judge_top_n": 10,
+    "embedding_batch_size": 96,
+    "embedding_concurrency": 4,
+    "query_prefix_task": "",
+    "objective_query_template": "Program: {program_title} | Learning objective {objective_number}: {objective_text}",
+    "title_query_template": "Program: {program_title}",
+    "primary_score": "mean_over_objectives_of_max_core_task_similarity",
+    "tiebreak": [
+      "objective_breadth_ge_0_50",
+      "title_only_baseline",
+      "soc_code"
+    ],
+    "gwa_used_for_ranking": false
+  },
+  "eligibility": {
+    "task_types": [
+      "Core"
+    ],
+    "require_task_im": true,
+    "task_suppress_field": "recommend_suppress",
+    "gwa_im_min": 3.0,
+    "gwa_require_im": true,
+    "gwa_exclude_suppressed": true,
+    "gwa_exclude_not_relevant": true,
+    "task_im_sensitivity_min": 3.0,
+    "task_rt_sensitivity_min": 67.0
+  },
+  "coverage": {
+    "direct_credit": 1.0,
+    "partial_credit": 0.5,
+    "none_credit": 0.0,
+    "uncertain_credit": 0.0,
+    "combined_task_weight": 0.75,
+    "combined_gwa_weight": 0.25
+  },
+  "llm": {
+    "temperature": 0.0,
+    "max_tokens_independent": 24000,
+    "max_tokens_grouped": 64000,
+    "response_format": "json_object",
+    "prompt_version": "pca_eval_v1.0",
+    "grouped_order": "candidate_order",
+    "rubric_scale": "0-10"
+  }
+}

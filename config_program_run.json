@@ -1,0 +1,110 @@
+{
+  "run_id": "program_run_37286",
+  "name": "Health Care Administration A.S. (Clovis) automated program run",
+  "prompt_version": "pca_aoc_v1.0",
+  "judge": "openai/gpt-6-luna",
+  "embedding_model_unchanged": "voyageai/voyage-4-large",
+  "temperature_primary": 0.0,
+  "temperature_adjudication": 0.0,
+  "temperature_reliability": 0.3,
+  "objective": "run the validated Round 6.3 action-object-context rubric on a newly selected program: retrieval per program objectives, then independent per-SOC two-stage judging",
+  "programs": {
+    "CLOVIS_37286": {
+      "program_key": "clovis_major_c_4501_as",
+      "title": "Health Care Administration",
+      "major_code": "C.4501.AS",
+      "coci_control_number": "37286",
+      "n_plos": 2,
+      "plo_source": "outputs/program_37286/program_learning_objectives.csv",
+      "program_id": "CLOVIS_37286"
+    }
+  },
+  "plo_boundary": "only the two Associate-in-Science outcomes inside the C.4501.AS block on transcript page 129; the Health Care Interpreter certificate (C.4501.CN, page 130) is a different program and never contributes",
+  "task_inventory": "outputs/program_37286/soc_task_inventory.csv -- eligible Core Tasks for the 10 retrieved SOCs plus the 2 protocol negative controls",
+  "socs": {
+    "strong_alignment_candidates": [],
+    "related_but_functionally_different": [],
+    "distant_negative_controls": [
+      "13-2011.00",
+      "15-1252.00"
+    ]
+  },
+  "controls_stay_scored": "negative-control Task rows remain in denominators; zero must be explained by changed judgments, never forced by exclusion",
+  "controls_note": "the retrieved top-10 contains no designed control, so the two standing distant controls are added by protocol and labelled retrieved_top10 vs distant_negative_control",
+  "two_stage": {
+    "stage1": "evidence extraction: task action/object/purpose/essential components + PLO action/object/context/specificity/verbatim evidence; no credit assigned; previous labels never shown",
+    "stage2": "competency alignment decision applying the AOC rubric; must address same central activity, object match, context appropriateness, meaningful component vs generic analogy, and unsupported requirements",
+    "conflict_rule": "if stage-1 structure contradicts a positive stage-2 proposal, record the inconsistency and route to review: validated_classification = uncertain, credit 0.0 -- never silently grant credit",
+    "deterministic_validator": "positive credit requires principal_action_alignment in {exact, substantive_equivalent, component}, object_alignment in {exact, occupationally_equivalent, meaningful_subcomponent}, context_alignment compatible (partially_compatible only for partial), evidence specificity explicit_action (direct) or explicit_component (partial), supported requirement ids non-empty and disjoint from missing ids, and cross_domain_transfer=yes only when object_alignment is exact or occupationally_equivalent; otherwise deterministic_classification overrides to zero credit and the row is flagged for adjudication"
+  },
+  "alignment_matrix": {
+    "principal_action_alignment": [
+      "exact",
+      "substantive_equivalent",
+      "component",
+      "generic_analogy",
+      "unsupported",
+      "uncertain"
+    ],
+    "object_alignment": [
+      "exact",
+      "occupationally_equivalent",
+      "meaningful_subcomponent",
+      "different_domain",
+      "unsupported",
+      "uncertain"
+    ],
+    "context_alignment": [
+      "compatible",
+      "partially_compatible",
+      "conflicting",
+      "unspecified",
+      "uncertain"
+    ],
+    "evidence_specificity": [
+      "explicit_action",
+      "explicit_component",
+      "knowledge_only",
+      "topical_only",
+      "none"
+    ],
+    "cross_domain_transfer": [
+      "yes",
+      "no",
+      "uncertain"
+    ],
+    "classifications": [
+      "direct",
+      "partial",
+      "supporting_knowledge",
+      "topical_similarity",
+      "none",
+      "uncertain"
+    ]
+  },
+  "labels": {
+    "direct": 1.0,
+    "partial": 0.5,
+    "supporting_knowledge": 0.0,
+    "topical_similarity": 0.0,
+    "none": 0.0,
+    "uncertain": 0.0
+  },
+  "transfer_rule": "different domains do not automatically imply no alignment, but credit requires the documented competency to cover the substantive action AND object required by the Task; explain why transfer is or is not justified",
+  "budget": {
+    "incremental_cap_usd": 0.15,
+    "incremental_base_usd": 0.762725,
+    "cumulative_project_cap_usd": 2.0,
+    "stop_rule": "stop paid evaluation at either cap and emit a clearly labelled partial report"
+  },
+  "coverage_formula": "sum(task importance * credit) / sum(task importance), identical denominators to Rounds 4-6.3",
+  "constraints": {
+    "no_embedding_rebuild": true,
+    "no_occupation_exclusion_lists": true,
+    "no_hardcoded_expected_labels": true,
+    "no_composite": true,
+    "preserve_rounds_1_to_6_3": true,
+    "synthetic_never_in_coverage": true,
+    "agents_md_restricted": "documented: agents.md write approval timed out in Round 6"
+  }
+}

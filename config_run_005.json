@@ -1,0 +1,57 @@
+{
+  "run_id": "run_005",
+  "round": 5,
+  "experiment": "integrated Tasks + Skills + Knowledge alignment, each component measured independently",
+  "prompt_version": "pca_sk_v1.0",
+  "baseline_rounds": ["run_001", "run_002", "run_004"],
+  "components": {
+    "task": "Round 4 Condition B task judgments, read unchanged from outputs/run_004/condition_b_task_judgments.csv; never re-judged, never re-weighted",
+    "skill": "essential_skills (2.A.*, 10 elements) + transferable_skills (2.B.*, 25 elements), judged in one independent per-SOC session and scored as one Skill component",
+    "knowledge": "knowledge (2.C.*, 33 elements), judged in a separate independent per-SOC session; knowledge support is NEVER presented as task-performance evidence"
+  },
+  "shares_with_prior_rounds": [
+    "program (pca_m8281ca) and its four verified learning objectives",
+    "the same 10 shortlisted SOCs (retrieval is NOT rerun)",
+    "judge model openai/gpt-6-luna, temperature 0 for the primary run",
+    "Round 4 Condition B task coverage as the task component of the comparison",
+    "verbatim learning-objective evidence requirement for every positive match"
+  ],
+  "changes_from_prior_rounds": [
+    "new denominators: important O*NET Skills and Knowledge elements per SOC",
+    "Skills and Knowledge judged independently (two prompts, two metrics), never merged",
+    "no composite Task/Skill/Knowledge score of any kind",
+    "official Skills -> Work Activities relationships used as interpretive context only",
+    "Work Context stays descriptive (Round 4 finding: non-discriminating)"
+  ],
+  "eligibility": {
+    "require_im": true,
+    "im_min": 3.0,
+    "im_min_note": "primary 'important element' threshold, mirroring the Round 1 GWA rule (IM >= 3.0). Prototype design choice, configurable; recorded in every artifact.",
+    "judge_all_rated_elements": true,
+    "judge_all_note": "every unsuppressed IM-rated element is judged, so the all-rated sensitivity denominator needs no extra API call",
+    "exclude_suppressed": true,
+    "exclude_not_relevant": true,
+    "zero_denominator": "not_evaluable (empty value), never 0%",
+    "scales": {
+      "IM": "Importance, 1-5 (scales_reference: minimum 1, maximum 5) -- the only weight",
+      "LV": "Level, 0-7 (minimum 0, maximum 7) -- descriptive context only, NEVER used as importance"
+    }
+  },
+  "metrics": {
+    "skill": "SkillAlignment = sum(element_importance x credit) / sum(element_importance) over important elements; unweighted and all-rated variants reported alongside",
+    "knowledge": "KnowledgeAlignment = same formula over important knowledge elements",
+    "task": "importance-weighted Condition B Task Coverage, copied unchanged from Round 4",
+    "objective_alignment": "per component: distinct objectives with >=1 direct/partial element match / 4",
+    "composite": "not_computed (explicitly forbidden this round)"
+  },
+  "pilot_socs": ["19-1013.00", "37-2021.00", "17-2021.00", "19-1031.00"],
+  "pilot_note": "the four highest-ranked SOCs under the Round 4 Condition B baseline; full run only after the pilot validates",
+  "reliability_sample": ["45-2092.00", "37-2021.00"],
+  "reliability_draw_settings": {
+    "draw": 2,
+    "temperature": 0.3,
+    "note": "byte-identical inputs to the model; cache_salt only changes the local cache key, so the response is an independent draw. Same two SOCs as Round 4 for comparability."
+  },
+  "no_grouped_prompt": true,
+  "no_new_candidate_discovery": true
+}

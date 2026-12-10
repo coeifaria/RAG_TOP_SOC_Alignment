@@ -1,0 +1,45 @@
+{
+  "run_id": "run_007",
+  "title": "Program context, curriculum evidence, and occupational relevance",
+  "judge": "openai/gpt-6-luna",
+  "embedding_model": "voyageai/voyage-4-large",
+  "embedding_provider_model_id": "mongodb/voyage-4-large",
+  "embedding_query_format": {
+    "r1": "Program: {program_title} | Learning objective {objective_number}: {objective_text}",
+    "r2": "Program: {program_title} | Program description: {program_description} | Learning objective {objective_number}: {objective_text}",
+    "title_only": "Program: {program_title}"
+  },
+  "retrieval": {
+    "items": "all eligible O*NET 31.0 unsuppressed Core Tasks with valid IM",
+    "soc_aggregation": "mean over program objectives of per-SOC maximum cosine similarity across eligible Core Tasks",
+    "breadth_threshold": 0.5,
+    "rank_ties": ["mean_objective_max_desc", "objective_breadth_desc", "title_only_desc", "onetsoc_code_asc"],
+    "course_retrieval": "R3 omitted from retrieval; required course descriptions are used only in Condition C on the fixed task panel"
+  },
+  "programs": {
+    "MADERA_43705": {"college": "Madera", "control_number": "43705", "major_code": "M.8281.CA", "award": "Certificate of Achievement", "catalog_year": "2026-2027"},
+    "REEDLEY_19456": {"college": "REEDLEY", "control_number": "19456", "major_code": "R.1075.CA", "award": "Certificate of Achievement", "catalog_year": "2026-2027"},
+    "CLOVIS_37286": {"college": "CLOVIS", "control_number": "37286", "major_code": "C.4501.AS", "award": "A.S. Degree", "catalog_year": "2026-2027"}
+  },
+  "panels": {
+    "pca_shared": ["37-2021.00", "37-3012.00", "19-1013.00", "19-4012.01", "45-2091.00", "45-2092.00", "11-9013.00", "13-1081.00", "13-2011.00", "15-1252.00"],
+    "hca_historical": ["11-9111.00", "21-1091.00", "29-1218.00", "29-1215.00", "15-1211.01", "29-1229.05", "29-1031.00", "29-1141.04", "29-1161.00", "29-1141.03", "13-2011.00", "15-1252.00"]
+  },
+  "conditions": {
+    "A": {"label": "PLO-only baseline", "task_evidence": ["PLO"], "context": ["program title", "O*NET SOC/title/summary", "Core Task"]},
+    "B": {"label": "Program-description context", "task_evidence": ["same PLOs as A"], "context": ["A inputs", "official program description and career-preparation narrative"]},
+    "C": {"label": "Curriculum-augmented", "task_evidence": ["verified PLOs", "verified course descriptions only if required_all_pathways"], "context": ["B inputs"], "max_course_excerpts_per_task": 2, "max_excerpt_chars": 500, "excerpt_min_overlap_terms": 2, "excerpt_min_token_fraction": 0.15},
+    "D": {"label": "Optional-choice sensitivity", "enabled": false}
+  },
+  "rubric": {"version": "pca_aoc_v1.0", "source": "scripts/65_round63_evaluate.py::AOC_RUBRIC", "direct_credit": 1.0, "partial_credit": 0.5, "zero_credit_labels": ["supporting_knowledge", "topical_similarity", "none", "uncertain"], "weighted_coverage": "sum(IM * credit) / sum(IM)"},
+  "relevance": {"levels": ["high_relevance", "moderate_relevance", "low_relevance", "not_relevant", "uncertain"], "measure": "ordinal intended occupational relationship; not Task Coverage and not calibrated probability", "pca_relevance_only_candidates": ["45-1011.00", "11-9013.00"]},
+  "generation": {"temperature": 0.0, "max_tokens_task": 24000, "max_tokens_relevance": 5000, "response_format": "json_object"},
+  "cost": {"incremental_cap_usd": null, "project_cap_usd": null, "budget_policy": "uncapped_by_user_instruction_2026-11-05", "stop_before_either_cap": false, "base_project_spend_usd": 0.89548278, "reserve_reliability_usd": 0.01, "estimated_rates_usd_per_million": {"chat_input": 0.1, "chat_output": 0.5, "embedding_input": 0.12}, "note": "The earlier $0.35 incremental and $2.00 project caps no longer gate Round 7: the user stated there is no budget (2026-11-05). Every paid call still records provider-reported usage and cost to cache/api_usage.jsonl before and after the call, and the dry-run estimate remains planning information. Paid judging still starts only after the preflight suite passes."},
+  "reuse_policy": {"reuse_round_006_3_a": true, "reuse_hca_a": true, "reuse_madera_a_only_if_exact_soc_task_set_and_pompts_verified": true, "reuse_pca_c_from_b_when_no_proven_required_courses": true, "historical_round_004_not_reused_as_aoc_judgment": true},
+  "sources": {
+    "coci_export": "COCI-Program-Export-2026-10-21.csv",
+    "madera_catalog_pdf": "../PerkinsVDashboard/parallel_catalogs/acq_pdf/raw/madera/2026-2027/catalog/2026-2027-catalog.pdf",
+    "reedley_section_export_pdf": "../PerkinsVDashboard/acq_gapfill/raw/reedley/2026-2027/exports/section_3101.pdf",
+    "clovis_catalog_pdf": "../PerkinsVDashboard/parallel_catalogs/acq_pdf/raw/clovis/2026-2027/catalog/catalog-2026-2027.pdf"
+  }
+}

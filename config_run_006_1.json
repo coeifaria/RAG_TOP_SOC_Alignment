@@ -1,0 +1,92 @@
+{
+  "run_id": "run_006_1",
+  "name": "curriculum expansion and occupational selectivity stress test",
+  "prompt_version": "pca_selectivity_v1.0",
+  "judge": "openai/gpt-6-luna",
+  "temperature_primary": 0.0,
+  "temperature_reliability": 0.3,
+  "objective": "test whether adding curriculum evidence increases coverage without increasing defensible occupational specificity",
+  "conditions": {
+    "A": {
+      "label": "plo_only",
+      "course_pool": [],
+      "description": "the four verified program learning objectives only"
+    },
+    "B": {
+      "label": "plo_plus_four_specialized_required_courses",
+      "course_pool": ["PLS 2", "PLS 5", "PLS 6", "PLS 7"],
+      "description": "PLOs plus four specialised required courses"
+    },
+    "C": {
+      "label": "plo_plus_all_ten_required_courses",
+      "course_pool": ["PLS 1", "PLS 2", "PLS 3", "PLS 4A", "PLS 5", "PLS 6", "PLS 7", "PLS 14", "AS 1", "EH 43"],
+      "description": "PLOs plus every course required in all valid pathways"
+    },
+    "D": {
+      "label": "stress_test_all_listed_courses",
+      "course_pool": ["PLS 1", "PLS 2", "PLS 3", "PLS 4A", "PLS 5", "PLS 6", "PLS 7", "PLS 14", "PLS 18", "AS 1", "EH 43", "BIOL 2", "BIOL C1001", "BIOL C1001L", "BIOL 11A", "BIOL 11B", "BIOL 16", "BIOL 31", "CHEM 1A", "CHEM 3A", "CHEM 8"],
+      "description": "OVERINCLUSIVE stress test: PLOs plus all 21 listed courses. Never represent this as coursework every graduate completes."
+    }
+  },
+  "condition_D_label_rule": "condition D must always be reported as stress_test_all_listed_courses, never as required curriculum",
+  "fixed_evidence_selection": {
+    "rule": "deterministic lexical retrieval, no LLM involvement, identical for every condition and every task",
+    "steps": [
+      "tokenise the task text (lowercase, strip non-alphanumerics, tokens >= 4 chars, English stop words removed)",
+      "for each course in the condition's pool, score = |task tokens present in (course title + catalog description)| / |task tokens|",
+      "require score >= 0.15 AND at least 2 overlapping tokens, otherwise the course contributes no excerpt for that task",
+      "rank by score desc, then course_code asc (deterministic tie-break)",
+      "take at most 2 courses; extract at most 500 characters per excerpt from the catalog description, window centred on the first overlapping token, clipped at word boundaries",
+      "the excerpt must be a verbatim substring of the catalog description (validated programmatically)"
+    ],
+    "max_excerpts_per_task": 2,
+    "max_excerpt_chars": 500,
+    "max_evidence_chars_per_task": 1000,
+    "pool_blinding": "the pool is fixed by condition before any model call; selection never uses the model's judgment, an expected SOC ranking, or any Round 6 judgment",
+    "plos_always_available": true
+  },
+  "pilot_socs": ["37-2021.00", "19-1013.00", "45-2092.00", "45-2091.00"],
+  "negative_controls": {
+    "13-2011.00": "Accountants and Auditors (clearly unrelated to pest-control training)",
+    "15-1252.00": "Software Developers (clearly unrelated to pest-control training)"
+  },
+  "control_rule": "negative controls are judged with the same task inventory, rubric and evidence procedure; a nonzero score there is a specificity failure, not a discovery",
+  "labels": {
+    "direct": 1.0,
+    "partial": 0.5,
+    "supporting_knowledge": 0.0,
+    "topical_similarity": 0.0,
+    "none": 0.0,
+    "uncertain": 0.0
+  },
+  "credit_note": "only direct and partial map to the existing numeric credits (1.0 / 0.5); supporting_knowledge, topical_similarity, none and uncertain are separate diagnostic classifications with zero task-performance credit",
+  "occupations_covered": {
+    "37-2021.00": "pest control",
+    "19-1013.00": "scientific research",
+    "45-2092.00": "agricultural labor",
+    "45-2091.00": "equipment operation"
+  },
+  "controls_constant": [
+    "same judge openai/gpt-6-luna",
+    "same eligible Core Task inventory per SOC (outputs/onet_items.csv, task_type='Core', unsuppressed IM)",
+    "same rubric text and output schema in all four conditions",
+    "same program title and occupation titles/descriptions",
+    "same temperature 0 for primary calls, independent per-SOC sessions",
+    "only the educational evidence pool changes"
+  ],
+  "budget": {
+    "incremental_cap_usd": 0.15,
+    "incremental_base_usd": 0.382995,
+    "cumulative_project_cap_usd": 2.0,
+    "stop_rule": "stop issuing new calls as soon as (cumulative spend - incremental_base) would exceed the incremental cap; report the completed sample transparently"
+  },
+  "reliability": {
+    "rule": "after the primary run, re-draw every (SOC, condition) pair that contains at least one None->positive change versus Condition A, up to 4 pairs, ordered by SOC then condition",
+    "cache_salt": "draw2",
+    "measure": "label agreement over all tasks in the re-drawn pairs, plus agreement on the changed-to-positive tasks specifically"
+  },
+  "no_scraping": true,
+  "no_embedding_rebuild": true,
+  "no_round_1_6_overwrite": true,
+  "no_composite": true
+}

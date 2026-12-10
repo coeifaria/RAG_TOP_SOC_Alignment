@@ -1,0 +1,48 @@
+{
+  "run_id": "run_004",
+  "round": 4,
+  "experiment": "task-centered program-to-SOC alignment with occupational context",
+  "prompt_version": "pca_task_v1.0",
+  "baseline_rounds": ["run_001", "run_002"],
+  "round3_exists": false,
+  "round3_note": "No Round 3 outputs exist in this project; the strict rubric from the Round 4 brief is implemented directly, with Round 2 as the methodological baseline.",
+  "shares_with_prior_rounds": [
+    "program (pca_m8281ca) and its four verified learning objectives",
+    "the same 10 shortlisted SOCs (retrieval is NOT rerun)",
+    "eligible Core Tasks (task_type='Core', unsuppressed IM)",
+    "judge model openai/gpt-6-luna, temperature 0 for the primary run",
+    "official O*NET task -> DWA -> IWA -> GWA relationships (context only)"
+  ],
+  "changes_from_prior_rounds": [
+    "GWAs, IWAs and DWAs receive NO matching credit; coverage is task-only",
+    "importance-weighted Task Coverage is the primary metric",
+    "strict evidence requirements: verbatim objective quote, principal action, supported/missing competency",
+    "Condition A omits the SOC description; Condition B adds it; Condition C adds Work Context without rejudging tasks",
+    "Work Context is classified, never converted into a percentage or a weight"
+  ],
+  "conditions": {
+    "A": "program title + objectives + SOC title + Core Tasks + official DWAs + strict rubric (no SOC description, no Work Context)",
+    "B": "Condition A + full official SOC description",
+    "C": "Condition B judgments + SOC description + DWA relationships + selected Work Context -> suitability, no task rejudgment"
+  },
+  "primary_metric": "TaskCoverage = sum(task_importance * credit) / sum(task_importance)",
+  "secondary_metrics": [
+    "UnweightedTaskCoverage = sum(credit) / n_eligible_core_tasks",
+    "ProgramObjectiveAlignment = sum(best task credit per objective) / 4"
+  ],
+  "work_context_fit_labels": ["compatible", "partially_compatible", "incompatible", "insufficient_evidence"],
+  "work_context_dimensions": [
+    "work_location", "hazard_exposure", "people_interaction",
+    "decision_autonomy", "decision_frequency_consequence",
+    "accuracy_requirements", "work_organization", "physical_demands",
+    "physical_proximity"
+  ],
+  "pilot_socs": ["45-2092.00", "37-2021.00", "37-3012.00"],
+  "reliability_sample": ["45-2092.00", "37-2021.00"],
+  "reliability_draw_settings": {
+    "draw": 2,
+    "temperature": 0.3,
+    "note": "byte-identical inputs to the model; cache_salt only changes the local cache key, so the response is an independent draw. Measured agreement is reported rather than assumed."
+  },
+  "no_grouped_prompt": true
+}
