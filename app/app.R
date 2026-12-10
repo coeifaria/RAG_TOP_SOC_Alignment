@@ -34,113 +34,213 @@ APP_DATA_BY_SLUG <- stats::setNames(
   vapply(INDEX_RDS$tops, function(x) x$slug, character(1))
 )
 
-ui <- page_navbar(
-  title = "TOP-to-SOC Alignment Suggestions (Read-Only)",
-  theme = bs_theme(version = 5, bootswatch = "flatly"),
-  header = div(
-    class = "container-fluid bg-light border-bottom py-2 px-3 mb-2",
-    fluidRow(
-      column(
-        width = 4,
-        selectInput(
-          "top_slug",
-          "Select TOP Code",
-          choices = TOP_CHOICES,
-          selected = unname(TOP_CHOICES[1]),
-          width = "100%"
+AVAIL_PATH <- file.path(APP_DATA_DIR, "top_availability.rds")
+TOP_AVAILABILITY <- if (file.exists(AVAIL_PATH)) readRDS(AVAIL_PATH) else data.frame(
+  top_code = character(0), slug = character(0), top_title = character(0),
+  n_active_programs = integer(0), n_programs_with_plos = integer(0),
+  n_unique_plos = integer(0), n_colleges = integer(0),
+  pool_gate = character(0), already_run = character(0), stringsAsFactors = FALSE
+)
+
+AVAIL_CHOICES <- if (nrow(TOP_AVAILABILITY) > 0) {
+  stats::setNames(
+    TOP_AVAILABILITY$top_code,
+    sprintf("%s — %s (progs w/ PLOs=%d, uniq PLOs=%d, colleges=%d, run=%s)",
+            TOP_AVAILABILITY$top_code, TOP_AVAILABILITY$top_title,
+            TOP_AVAILABILITY$n_programs_with_plos, TOP_AVAILABILITY$n_unique_plos,
+            TOP_AVAILABILITY$n_colleges, TOP_AVAILABILITY$already_run)
+  )
+} else {
+  character(0)
+}
+
+build_ui <- function(allow_runs = app_runs_allowed()) {
+  run_tab <- if (isTRUE(allow_runs)) {
+    nav_panel(
+      title = "Run a new TOP",
+      value = "Run a new TOP",
+      div(
+        class = "container-fluid py-2",
+        fluidRow(
+          column(
+            width = 5,
+            selectInput(
+              "run_top_code",
+              "Choose TOP Code (from top_availability.rds)",
+              choices = AVAIL_CHOICES,
+              selected = if (length(AVAIL_CHOICES) > 0) unname(AVAIL_CHOICES[1]) else NULL,
+              width = "100%"
+            ),
+            uiOutput("run_top_meta_ui"),
+            numericInput("run_max_cost", "Cost cap (USD)", value = 1.00, min = 0.05, max = 10.0, step = 0.25),
+            checkboxInput("run_force_rerun", "Force rerun if already complete (reuses LLM cache)", value = FALSE),
+            div(
+              class = "d-flex gap-2 mt-2",
+              actionButton("estimate_top_btn", "Estimate", class = "btn-outline-primary"),
+              uiOutput("run_button_ui")
+            )
+          ),
+          column(
+            width = 7,
+            h5("Estimate & Run Status"),
+            uiOutput("run_estimate_ui"),
+            hr(),
+            uiOutput("run_status_ui"),
+            uiOutput("run_log_ui")
+          )
         )
-      ),
-      column(
-        width = 8,
-        uiOutput("pool_header_ui"),
-        uiOutput("pool_gate_banner_ui")
       )
     )
-  ),
-  nav_panel(
-    title = "Suggestions",
-    div(
-      class = "container-fluid py-2",
-      fluidRow(
-        column(
-          width = 6,
-          checkboxInput("show_suppressed", "Show rank_suppressed rows (n_positive < 2)", value = FALSE)
-        ),
-        column(
-          width = 6,
-          class = "text-end",
-          downloadButton("dl_suggestions", "Download Suggestions CSV", class = "btn-sm btn-outline-primary me-2"),
-          downloadButton("dl_evidence", "Download Evidence CSV", class = "btn-sm btn-outline-secondary")
-        )
-      ),
-      p(class = "text-muted small mb-2", "Click any row in Suggestions to inspect its O*NET description and task-level evidence below."),
-      DTOutput("suggestions_table"),
-      hr(),
-      uiOutput("evidence_section_ui")
-    )
-  ),
-  nav_panel(
-    title = "Check my SOC list",
-    div(
-      class = "container-fluid py-2",
+  } else {
+    NULL
+  }
+
+  nav_args <- list(
+    title = "TOP-to-SOC Alignment Suggestions (Read-Only)",
+    id = "main_nav",
+    theme = bs_theme(version = 5, bootswatch = "flatly"),
+    header = div(
+      class = "container-fluid bg-light border-bottom py-2 px-3 mb-2",
       fluidRow(
         column(
           width = 4,
-          textAreaInput(
-            "soc_list_input",
-            "Enter 6- or 8-digit SOC codes (comma or newline separated)",
-            value = "",
-            rows = 6,
-            placeholder = "51-4121\n51-4192.00\n15-1299.05"
-          ),
-          actionButton("check_soc_btn", "Check SOCs", class = "btn-primary")
+          selectInput(
+            "top_slug",
+            "Select TOP Code",
+            choices = TOP_CHOICES,
+            selected = unname(TOP_CHOICES[1]),
+            width = "100%"
+          )
         ),
         column(
           width = 8,
-          h5("Entered SOCs"),
-          DTOutput("checked_socs_table"),
-          hr(),
-          h5("Not on your list (Suggested SOCs not entered above)"),
-          DTOutput("not_on_list_table")
+          uiOutput("pool_header_ui"),
+          uiOutput("pool_gate_banner_ui")
         )
       )
-    )
-  ),
-  nav_panel(
-    title = "Retrieved, not judged",
-    div(
-      class = "container-fluid py-2",
+    ),
+    nav_panel(
+      title = "Suggestions",
+      value = "Suggestions",
       div(
-        class = "alert alert-info py-2",
-        "Retrieval-only occupations (top 25 by task_best_im or RRF that were not judged by the LLM). Cosine similarity does not prove competency alignment."
-      ),
-      DTOutput("retrieval_only_table")
+        class = "container-fluid py-2",
+        fluidRow(
+          column(
+            width = 6,
+            checkboxInput("show_suppressed", "Show rank_suppressed rows (n_positive < 2)", value = FALSE)
+          ),
+          column(
+            width = 6,
+            class = "text-end",
+            downloadButton("dl_suggestions", "Download Suggestions CSV", class = "btn-sm btn-outline-primary me-2"),
+            downloadButton("dl_evidence", "Download Evidence CSV", class = "btn-sm btn-outline-secondary")
+          )
+        ),
+        p(class = "text-muted small mb-2", "Click any row in Suggestions to inspect its O*NET description and task-level evidence below."),
+        DTOutput("suggestions_table"),
+        hr(),
+        uiOutput("evidence_section_ui")
+      )
+    ),
+    nav_panel(
+      title = "Check my SOC list",
+      value = "Check my SOC list",
+      div(
+        class = "container-fluid py-2",
+        fluidRow(
+          column(
+            width = 4,
+            textAreaInput(
+              "soc_list_input",
+              "Enter 6- or 8-digit SOC codes (comma or newline separated)",
+              value = "",
+              rows = 6,
+              placeholder = "51-4121\n51-4192.00\n15-1299.05"
+            ),
+            actionButton("check_soc_btn", "Check SOCs", class = "btn-primary")
+          ),
+          column(
+            width = 8,
+            h5("Entered SOCs"),
+            DTOutput("checked_socs_table"),
+            hr(),
+            h5("Not on your list (Suggested SOCs not entered above)"),
+            DTOutput("not_on_list_table")
+          )
+        )
+      )
+    ),
+    nav_panel(
+      title = "Retrieved, not judged",
+      value = "Retrieved, not judged",
+      div(
+        class = "container-fluid py-2",
+        div(
+          class = "alert alert-info py-2",
+          "Retrieval-only occupations (top 25 by task_best_im or RRF that were not judged by the LLM). Cosine similarity does not prove competency alignment."
+        ),
+        DTOutput("retrieval_only_table")
+      )
+    ),
+    nav_panel(
+      title = "Other regions",
+      value = "Other regions",
+      div(
+        class = "container-fluid py-2",
+        h5("Matched COE LMA Reports Across All Regions"),
+        DTOutput("other_regions_table"),
+        hr(),
+        h5("SOC Frequency Across Matched Reports"),
+        DTOutput("other_regions_freq_table")
+      )
     )
-  ),
-  nav_panel(
-    title = "Other regions",
-    div(
-      class = "container-fluid py-2",
-      h5("Matched COE LMA Reports Across All Regions"),
-      DTOutput("other_regions_table"),
-      hr(),
-      h5("SOC Frequency Across Matched Reports"),
-      DTOutput("other_regions_freq_table")
-    )
-  ),
-  nav_panel(
+  )
+
+  if (!is.null(run_tab)) {
+    nav_args[[length(nav_args) + 1L]] <- run_tab
+  }
+
+  nav_args[[length(nav_args) + 1L]] <- nav_panel(
     title = "About",
+    value = "About",
     div(
       class = "container-fluid py-2",
       uiOutput("about_ui")
     )
   )
-)
+
+  do.call(page_navbar, nav_args)
+}
+
+ui <- function(req) {
+  build_ui(allow_runs = app_runs_allowed())
+}
 
 server <- function(input, output, session) {
+  app_data_rv <- reactiveVal(APP_DATA_BY_SLUG)
+  index_rv <- reactiveVal(INDEX_RDS)
+  avail_rv <- reactiveVal(TOP_AVAILABILITY)
+
+  reload_app_data <- function(select_slug = NULL) {
+    idx <- readRDS(file.path(APP_DATA_DIR, "index.rds"))
+    data_map <- stats::setNames(
+      lapply(idx$tops, function(x) readRDS(file.path(APP_DATA_DIR, paste0(x$slug, ".rds")))),
+      vapply(idx$tops, function(x) x$slug, character(1))
+    )
+    index_rv(idx)
+    app_data_rv(data_map)
+    if (file.exists(AVAIL_PATH)) avail_rv(readRDS(AVAIL_PATH))
+    choices <- stats::setNames(
+      vapply(idx$tops, function(x) x$slug, character(1)),
+      vapply(idx$tops, function(x) x$label, character(1))
+    )
+    sel <- if (!is.null(select_slug) && select_slug %in% unname(choices)) select_slug else input$top_slug
+    updateSelectInput(session, "top_slug", choices = choices, selected = sel)
+  }
+
   current_data <- reactive({
     req(input$top_slug)
-    APP_DATA_BY_SLUG[[input$top_slug]]
+    app_data_rv()[[input$top_slug]]
   })
 
   selected_soc <- reactiveVal(NULL)
@@ -410,6 +510,195 @@ server <- function(input, output, session) {
 
   outputOptions(output, "dl_suggestions", suspendWhenHidden = FALSE)
   outputOptions(output, "dl_evidence", suspendWhenHidden = FALSE)
+
+  # ---------------- "Run a new TOP" tab logic (gated by APP_ALLOW_RUNS == "true") ----------------
+  active_proc <- reactiveVal(NULL)
+  active_proc_mode <- reactiveVal(NULL)  # "estimate" or "run"
+  active_run_top <- reactiveVal(NULL)
+  estimate_result_rv <- reactiveVal(NULL)
+  run_status_rv <- reactiveVal(NULL)
+  run_log_tail_rv <- reactiveVal(character(0))
+
+  selected_avail_row <- reactive({
+    req(input$run_top_code)
+    df <- avail_rv()
+    df[df$top_code == input$run_top_code, , drop = FALSE]
+  })
+
+  observeEvent(input$run_top_code, {
+    estimate_result_rv(NULL)
+  }, ignoreInit = TRUE)
+
+  output$run_top_meta_ui <- renderUI({
+    row <- selected_avail_row()
+    if (nrow(row) == 0) return(NULL)
+    cannot_run <- as.integer(row$n_programs_with_plos[1]) == 0L
+    tagList(
+      div(
+        class = "card card-body bg-light py-2 px-3 mb-2 small",
+        HTML(sprintf(
+          "<b>%s — %s</b><br>Active COCI: %d | Programs w/ PLOs: <b>%d</b> | Unique PLOs: <b>%d</b> | Colleges: <b>%d</b> | Pool gate: <code>%s</code> | Already run: <b>%s</b>",
+          row$top_code[1], row$top_title[1], row$n_active_programs[1],
+          row$n_programs_with_plos[1], row$n_unique_plos[1], row$n_colleges[1],
+          row$pool_gate[1], row$already_run[1]
+        ))
+      ),
+      if (cannot_run) {
+        div(class = "alert alert-danger py-1 px-2 small", "This TOP has 0 programs with PLOs and cannot be run.")
+      }
+    )
+  })
+
+  output$run_button_ui <- renderUI({
+    row <- selected_avail_row()
+    est <- estimate_result_rv()
+    cap <- as.numeric(input$run_max_cost %||% 1.00)
+    enabled <- can_enable_run(row, est, max_cost = cap, repo_root = REPO_ROOT) && is.null(active_proc())
+    if (enabled) {
+      actionButton("run_top_btn", "Run", class = "btn-success")
+    } else {
+      tags$button(id = "run_top_btn", type = "button", class = "btn btn-success disabled", disabled = "disabled", "Run")
+    }
+  })
+
+  observeEvent(input$estimate_top_btn, {
+    row <- selected_avail_row()
+    req(nrow(row) > 0)
+    if (as.integer(row$n_programs_with_plos[1]) <= 0L) {
+      showNotification("Cannot estimate: TOP has 0 programs with PLOs.", type = "error")
+      return()
+    }
+    if (!is.null(active_proc()) || lock_exists(REPO_ROOT)) {
+      showNotification("A pipeline run/estimate is currently locked or active.", type = "warning")
+      return()
+    }
+    tc <- row$top_code[1]
+    cap <- as.numeric(input$run_max_cost %||% 1.00)
+    force_flag <- isTRUE(input$run_force_rerun)
+    active_run_top(tc)
+    active_proc_mode("estimate")
+    p <- spawn_pipeline_process(REPO_ROOT, tc, dry_run = TRUE, max_cost = cap, force_rerun = force_flag)
+    active_proc(p)
+  })
+
+  observeEvent(input$run_top_btn, {
+    row <- selected_avail_row()
+    est <- estimate_result_rv()
+    cap <- as.numeric(input$run_max_cost %||% 1.00)
+    if (!can_enable_run(row, est, max_cost = cap, repo_root = REPO_ROOT)) {
+      showNotification("Run disabled: estimate under cost cap and free lock required.", type = "warning")
+      return()
+    }
+    tc <- row$top_code[1]
+    force_flag <- isTRUE(input$run_force_rerun)
+    active_run_top(tc)
+    active_proc_mode("run")
+    p <- spawn_pipeline_process(REPO_ROOT, tc, dry_run = FALSE, max_cost = cap, force_rerun = force_flag)
+    active_proc(p)
+  })
+
+  observe({
+    p <- active_proc()
+    if (is.null(p)) return()
+    invalidateLater(5000, session)
+    tc <- active_run_top()
+    slug <- gsub("\\.", "_", tc)
+    st_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_status.json")
+    log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
+    if (file.exists(st_path)) {
+      st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = TRUE), error = function(e) NULL)
+      if (!is.null(st)) run_status_rv(st)
+    }
+    if (file.exists(log_path)) {
+      lns <- readLines(log_path, warn = FALSE, encoding = "UTF-8")
+      run_log_tail_rv(utils::tail(lns, 20))
+    }
+    if (!p$is_alive()) {
+      mode <- active_proc_mode()
+      active_proc(NULL)
+      active_proc_mode(NULL)
+      if (file.exists(st_path)) {
+        st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = TRUE), error = function(e) NULL)
+        if (!is.null(st)) {
+          run_status_rv(st)
+          if (identical(mode, "estimate")) {
+            estimate_result_rv(st)
+          } else if (identical(st$state, "done")) {
+            reload_app_data(select_slug = slug)
+          }
+        }
+      }
+    }
+  })
+
+  output$run_estimate_ui <- renderUI({
+    est <- estimate_result_rv()
+    if (is.null(est)) {
+      return(div(class = "text-muted small", "Click 'Estimate' to run dry-run stages 1–3 before starting a paid run."))
+    }
+    pf <- est$preflight %||% list()
+    e <- est$estimate %||% list()
+    gate <- pf$pool_gate %||% "unknown"
+    tagList(
+      div(
+        class = "small",
+        HTML(sprintf(
+          "<b>Status:</b> <code>%s</code> | <b>Programs w/ PLOs:</b> %s | <b>Unique PLOs:</b> %s | <b>Colleges:</b> %s | <b>Pool gate:</b> <code>%s</code><br><b>Panel size:</b> %s SOCs (exact=%s) | <b>Est. cost:</b> <b>$%.4f</b> (emb $%.5f + draw1 $%.4f + draw2 $%.4f)",
+          est$status %||% "", pf$programs_with_plos %||% "?", pf$unique_plos %||% "?",
+          pf$colleges %||% "?", gate, e$panel_size %||% "?", as.character(e$panel_exact %||% "?"),
+          as.numeric(e$total_est_usd %||% 0), as.numeric(e$embedding_est_usd %||% 0),
+          as.numeric(e$draw1_est_usd %||% 0), as.numeric(e$draw2_est_usd %||% 0)
+        ))
+      ),
+      if (identical(gate, "not_evaluable")) {
+        div(class = "alert alert-warning py-1 px-2 mt-1 small", "Thin or knowledge-worded PLO pool — suggestions rest on very little documented evidence.")
+      }
+    )
+  })
+
+  observeEvent(input$open_new_top_suggestions, {
+    tc <- active_run_top()
+    if (!is.null(tc) && nzchar(tc)) {
+      slug <- gsub("\\.", "_", tc)
+      updateSelectInput(session, "top_slug", selected = slug)
+    }
+  })
+
+  output$run_status_ui <- renderUI({
+    st <- run_status_rv()
+    if (is.null(st)) return(NULL)
+    tc <- st$top %||% active_run_top() %||% ""
+    slug <- gsub("\\.", "_", tc)
+    log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
+    tagList(
+      div(
+        class = "small mb-2",
+        HTML(sprintf(
+          "<b>TOP:</b> %s | <b>Stage:</b> <code>%s</code> | <b>State:</b> <code>%s</code> | <b>Spend so far:</b> $%.6f",
+          tc, st$stage %||% "", st$state %||% "", as.numeric(st$spend_usd %||% 0)
+        ))
+      ),
+      if (identical(st$state, "done")) {
+        div(
+          class = "alert alert-success py-2 small",
+          "Run complete! ",
+          actionLink("open_new_top_suggestions", "Open Suggestions for this TOP",
+                     onclick = "document.querySelector('a[data-value=Suggestions]').click();")
+        )
+      } else if (identical(st$state, "failed")) {
+        div(
+          class = "alert alert-danger py-2 small",
+          sprintf("Error: %s | Log: %s", st$last_error %||% "unknown error", log_path)
+        )
+      }
+    )
+  })
+
+  output$run_log_ui <- renderUI({
+    lns <- run_log_tail_rv()
+    if (length(lns) == 0) return(NULL)
+    tags$pre(class = "bg-dark text-light p-2 small", style = "max-height: 260px; overflow-y: auto;", paste(lns, collapse = "\n"))
+  })
 }
 
 shinyApp(ui, server)

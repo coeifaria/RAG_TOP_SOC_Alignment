@@ -94,7 +94,9 @@ build_flags_vec <- function(rank_suppressed, max_plo_share, n_pos_hub, n_pos,
   }, character(1))
 }
 
-build_all <- function(repo_root = resolve_repo_root(), out_dir = file.path(repo_root, "app_data")) {
+build_all <- function(repo_root = resolve_repo_root(),
+                      out_dir = file.path(repo_root, "app_data"),
+                      target_top = NULL) {
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
   onet_db <- file.path(repo_root, "cache", "onet31.sqlite")
@@ -136,10 +138,28 @@ build_all <- function(repo_root = resolve_repo_root(), out_dir = file.path(repo_
 
   v2_dirs <- sort(Sys.glob(file.path(repo_root, "outputs", "run_top_*_v2")))
   v2_dirs <- v2_dirs[file.exists(file.path(v2_dirs, "suggested_socs.csv"))]
+  if (!is.null(target_top) && nzchar(target_top)) {
+    target_slug <- gsub("\\.", "_", trimws(target_top))
+    v2_dirs <- v2_dirs[basename(v2_dirs) == paste0("run_top_", target_slug, "_v2")]
+    if (length(v2_dirs) == 0) {
+      stop("Target TOP folder not found or missing suggested_socs.csv: outputs/run_top_", target_slug, "_v2")
+    }
+  }
   if (length(v2_dirs) == 0) stop("No outputs/run_top_*_v2/ folder with suggested_socs.csv found")
 
   build_ts <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
   index_rows <- list()
+  if (!is.null(target_top) && nzchar(target_top) && file.exists(file.path(out_dir, "index.rds"))) {
+    prev_idx <- readRDS(file.path(out_dir, "index.rds"))
+    if (!is.null(prev_idx$tops)) {
+      target_slug <- gsub("\\.", "_", trimws(target_top))
+      for (entry in prev_idx$tops) {
+        if (!identical(entry$slug, target_slug)) {
+          index_rows[[length(index_rows) + 1L]] <- entry
+        }
+      }
+    }
+  }
   shared_hashes <- list(
     "cache/onet31.sqlite" = sha256_or_na(onet_db),
     "cache/onet31_supplement.sqlite" = sha256_or_na(supp_db),
@@ -532,6 +552,12 @@ build_all <- function(repo_root = resolve_repo_root(), out_dir = file.path(repo_
     ))
   }
 
+  # Sort index_rows deterministically by slug
+  if (length(index_rows) > 0) {
+    ord <- order(vapply(index_rows, function(x) x$slug, character(1)))
+    index_rows <- index_rows[ord]
+  }
+
   index_obj <- list(
     built_at_utc = build_ts,
     tops = index_rows,
@@ -543,5 +569,12 @@ build_all <- function(repo_root = resolve_repo_root(), out_dir = file.path(repo_
 }
 
 if (sys.nframe() == 0L) {
-  build_all()
+  cli_args <- commandArgs(trailingOnly = TRUE)
+  target_top <- NULL
+  if (length(cli_args) >= 2 && identical(cli_args[1], "--top")) {
+    target_top <- cli_args[2]
+  } else if (length(cli_args) == 1 && startsWith(cli_args[1], "--top=")) {
+    target_top <- sub("^--top=", "", cli_args[1])
+  }
+  build_all(target_top = target_top)
 }

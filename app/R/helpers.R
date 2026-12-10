@@ -141,3 +141,54 @@ check_soc_list_rows <- function(top_data, entered_codes) {
 }
 
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
+
+app_runs_allowed <- function() {
+  identical(tolower(trimws(Sys.getenv("APP_ALLOW_RUNS", unset = ""))), "true")
+}
+
+lock_exists <- function(repo_root) {
+  file.exists(file.path(repo_root, "outputs", ".run_top.lock"))
+}
+
+can_enable_run <- function(avail_row, est_result, max_cost = 1.00, repo_root = ".") {
+  if (is.null(avail_row) || nrow(avail_row) == 0) return(FALSE)
+  if (as.integer(avail_row$n_programs_with_plos[1]) <= 0L) return(FALSE)
+  if (lock_exists(repo_root)) return(FALSE)
+  if (is.null(est_result) || !identical(est_result$status, "dry_run_ok")) return(FALSE)
+  est_cost <- as.numeric(est_result$estimate$total_est_usd %||% Inf)
+  !is.na(est_cost) && est_cost <= max_cost
+}
+
+build_uv_run_args <- function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
+  args <- c(
+    "run", "--with", "numpy", "--with", "requests", "--with", "pandas",
+    "python", file.path(repo_root, "scripts", "94_run_top_pipeline.py"),
+    "--top", top_code,
+    "--max-cost", sprintf("%.2f", max_cost)
+  )
+  if (isTRUE(dry_run)) args <- c(args, "--dry-run")
+  if (isTRUE(force_rerun)) args <- c(args, "--force-rerun")
+  args
+}
+
+spawn_pipeline_process <- function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
+  uv_bin <- Sys.which("uv")
+  if (!nzchar(uv_bin)) {
+    cand <- file.path(Sys.getenv("LOCALAPPDATA"), "hermes", "bin", "uv.exe")
+    if (file.exists(cand)) uv_bin <- cand else uv_bin <- "uv"
+  }
+  slug <- gsub("\\.", "_", top_code)
+  out_dir <- file.path(repo_root, "outputs", paste0("run_top_", slug, "_v2"))
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  stdout_log <- file.path(out_dir, "processx_stdout.log")
+  stderr_log <- file.path(out_dir, "processx_stderr.log")
+  args <- build_uv_run_args(repo_root, top_code, dry_run = dry_run, max_cost = max_cost, force_rerun = force_rerun)
+  processx::process$new(
+    command = uv_bin,
+    args = args,
+    wd = repo_root,
+    stdout = stdout_log,
+    stderr = stderr_log
+  )
+}
+

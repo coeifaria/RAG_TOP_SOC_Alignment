@@ -12,3 +12,4 @@ __pycache__/
 .Rhistory
 .RData
 app_data/
+.Rproj.user

@@ -4,12 +4,29 @@ norm_ws_r <- function(x) {
   stringr::str_squish(ifelse(is.na(x), "", as.character(x)))
 }
 
+testthat::test_that("build_app_data --top 0956.50 rebuilds only 0956_50.rds leaving other .rds mtimes unchanged", {
+  # Record mtimes of other RDS files before targeted build
+  p_0708 <- file.path(APP_DATA_DIR, "0708_10.rds")
+  p_0113 <- file.path(APP_DATA_DIR, "0113_00.rds")
+  p_0956 <- file.path(APP_DATA_DIR, "0956_50.rds")
+  mt_0708_before <- file.info(p_0708)$mtime
+  mt_0113_before <- file.info(p_0113)$mtime
+
+  rscript_bin <- file.path(R.home("bin"), "Rscript.exe")
+  if (!file.exists(rscript_bin)) rscript_bin <- Sys.which("Rscript")
+  rc <- system2(rscript_bin, c(file.path(REPO_ROOT, "app", "build_app_data.R"), "--top", "0956.50"))
+  testthat::expect_equal(rc, 0L)
+  testthat::expect_equal(file.info(p_0708)$mtime, mt_0708_before)
+  testthat::expect_equal(file.info(p_0113)$mtime, mt_0113_before)
+  testthat::expect_true(file.exists(p_0956))
+})
+
 testthat::test_that("index and per-TOP RDS files exist with exact suggestion counts", {
   idx_path <- file.path(APP_DATA_DIR, "index.rds")
   testthat::expect_true(file.exists(idx_path))
   idx <- readRDS(idx_path)
   slugs <- vapply(idx$tops, function(x) x$slug, character(1))
-  testthat::expect_setequal(slugs, c("0956_50", "0708_10", "0113_00"))
+  testthat::expect_true(all(c("0956_50", "0708_10", "0113_00") %in% slugs))
 
   expected_counts <- c("0956_50" = 9L, "0708_10" = 4L, "0113_00" = 1L)
   for (sl in names(expected_counts)) {
