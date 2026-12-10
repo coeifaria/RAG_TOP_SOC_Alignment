@@ -1231,6 +1231,7 @@ def build_coverage_and_suggestions(
             "selection_source": r["selection_source"],
             "rank_suppressed": r["rank_suppressed"],
             "stable_positives": rel_info.get("stable_positives", ""),
+            "source_run": "v2_title_blind",
             "top_3_evidence": top3_str,
         })
     suggested.sort(key=lambda r: (-r["weighted_coverage_V1V2"], -r["n_positive"], r["onetsoc_code"]))
@@ -1238,7 +1239,7 @@ def build_coverage_and_suggestions(
         "onetsoc_code", "soc6", "title", "weighted_coverage_V1V2", "n_positive", "n_direct",
         "n_distinct_programs_supporting", "max_single_plo_credit_share", "n_positive_hub_only",
         "sk_share", "rank_task_best_im", "rank_rrf", "rank_mean_plo_max",
-        "selection_source", "rank_suppressed", "stable_positives", "top_3_evidence",
+        "selection_source", "rank_suppressed", "stable_positives", "source_run", "top_3_evidence",
     ]
     wr_csv(outdir / "suggested_socs.csv", suggested, fields=sug_fields)
 
@@ -1253,6 +1254,7 @@ def build_coverage_and_suggestions(
                 "soc6": r["soc6"],
                 "title": r["title"],
                 "status": "unjudged",
+                "source_run": "v2_title_blind",
                 "rank_task_best_im": r["rank_task_best_im"],
                 "rank_rrf": r["rank_rrf"],
                 "rank_mean_plo_max": r["rank_mean_plo_max"],
@@ -1550,6 +1552,273 @@ def run_reliability_draw2(
     return all_summaries
 
 
+def run_reliability_v2_draw2(
+    slugs: list[str],
+    execute: bool,
+    workers: int,
+    budget: orc.Budget,
+) -> dict:
+    """Execute Draw 2 (temperature=0.3) on the v2 blind packets and v2 panels."""
+    aoc = load_module("aoc63", SCRIPTS / "65_round63_evaluate.py")
+    tasks = load_eligible_tasks()
+
+    conn = sqlite3.connect(ONET_SQLITE)
+    titles = dict(conn.execute("SELECT onetsoc_code, title FROM occupation_data"))
+    descs = dict(conn.execute("SELECT onetsoc_code, description FROM occupation_data"))
+    conn.close()
+
+    tasks_by_soc = collections.defaultdict(list)
+    for t in tasks:
+        tasks_by_soc[t["soc"]].append({
+            "task_id": t["item_id"],
+            "task_text": t["text"],
+            "importance": t["importance"],
+        })
+    for s in tasks_by_soc:
+        tasks_by_soc[s].sort(key=lambda x: (-x["importance"], x["task_id"]))
+
+    v2_draw2_cache_dir = str(ROOT / "cache" / "llm_responses_top_exp_v2_draw2")
+
+    plans = {}
+    total_est_cost = 0.0
+    for slug in slugs:
+        top_code = slug.replace("_", ".")
+        outdir = ROOT / "outputs" / f"run_top_{slug}_v2"
+        panel = rd_csv(outdir / "judged_soc_panel.csv")
+        draw1_df = pd.read_csv(outdir / "structured_alignment_judgments.csv", dtype=str, keep_default_na=False)
+        draw1_rows = draw1_df.to_dict(orient="records")
+
+        td = extract_top_programs_and_plos(top_code)
+        pid, plos_for_aoc = build_plos_for_aoc_blind(td)
+        plo_id_map = {p["objective_id"]: p["canonical_objective_id"] for p in plos_for_aoc}
+
+        soc_plans = []
+        for p in panel:
+            soc = p["onetsoc_code"]
+            msgs = build_blind_messages(pid, soc, titles[soc], descs[soc], tasks_by_soc[soc], plos_for_aoc)
+            assert_no_top_leak_in_messages(msgs, top_code, td["top_title"])
+            tok = orc._estimate_tokens("\n".join(m["content"] for m in msgs))
+            est_in = tok / 1e6 * orc.price_for(JUDGE_MODEL, "input")
+            est_out = (len(tasks_by_soc[soc]) * 220 + 300) / 1e6 * orc.price_for(JUDGE_MODEL, "output")
+            total_est_cost += est_in + est_out
+            soc_plans.append({
+                "soc": soc,
+                "title": titles[soc],
+                "msgs": msgs,
+                "tasks": tasks_by_soc[soc],
+                "is_negative_control": p.get("is_negative_control", "N"),
+            })
+        plans[slug] = {
+            "top_code": top_code,
+            "td": td,
+            "pid": pid,
+            "plos_for_aoc": plos_for_aoc,
+            "plo_id_map": plo_id_map,
+            "panel": panel,
+            "draw1_rows": draw1_rows,
+            "soc_plans": soc_plans,
+        }
+        print(f"[reliability-v2 plan] {slug}: {len(soc_plans)} SOCs")
+
+    print(f"[reliability-v2] Total estimated Draw-2 cost across {slugs}: ~${total_est_cost:.4f}")
+    if not execute:
+        return {"plan": "ok", "estimated_cost_usd": round(total_est_cost, 4)}
+
+    all_summaries = {}
+    for slug, plan in plans.items():
+        top_code = plan["top_code"]
+        pid = plan["pid"]
+        plos_for_aoc = plan["plos_for_aoc"]
+        plo_id_map = plan["plo_id_map"]
+        outdir = ROOT / "outputs" / f"run_top_{slug}_v2"
+        orc.RUN_LABEL = f"top_{slug}_v2_rel_draw2"
+
+        controls = [p["onetsoc_code"] for p in plan["panel"] if p.get("is_negative_control") == "Y"]
+        cfg_stub = {
+            "run_id": f"run_top_{slug}_v2",
+            "judge": JUDGE_MODEL,
+            "prompt_version": PROMPT_VERSION,
+            "programs": {pid: {"program_key": f"top_{slug}"}},
+            "socs": {"distant_negative_controls": controls},
+        }
+
+        draw2_rows = []
+        failures = []
+
+        def run_one(sp):
+            soc = sp["soc"]
+            tr = sp["tasks"]
+            cur_msgs = list(sp["msgs"])
+            parsed = None
+            res = None
+            used_att = 0
+            for attempt in range(3):
+                used_att = attempt
+                salt = f"draw2v2|top_{top_code}|{soc}" if attempt == 0 else f"draw2v2|top_{top_code}|{soc}|a{attempt}"
+                res = orc.chat(
+                    JUDGE_MODEL,
+                    cur_msgs,
+                    budget,
+                    temperature=0.3,
+                    max_tokens=24000,
+                    response_format="json_object",
+                    cache_dir=v2_draw2_cache_dir,
+                    cache_salt=salt,
+                    record_extra={"top_code": top_code, "soc": soc, "draw": 2, "v": 2, "attempt": attempt},
+                )
+                try:
+                    cand = aoc.parse_json(res["content"])
+                    errs = aoc.validate(cand, pid, soc, tr, plos_for_aoc)
+                except Exception as exc:
+                    cand = None
+                    errs = [f"parse_error: {exc}"]
+                if not errs:
+                    parsed = cand
+                    break
+                if attempt < 2:
+                    err_txt = "; ".join(errs[:12])
+                    cur_msgs = cur_msgs + [
+                        {"role": "assistant", "content": res["content"] or "{}"},
+                        {"role": "user", "content": (
+                            f"Your JSON failed validation ({len(errs)} error(s)): {err_txt}. "
+                            "Return the COMPLETE corrected JSON object for ALL tasks, using only exact "
+                            "verbatim substrings from the cited objective_id for positive items, exact "
+                            "task_id values, and matching program_id/soc."
+                        )},
+                    ]
+                else:
+                    return sp, res, None, errs, used_att
+            return sp, res, parsed, [], used_att
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            for sp, res, parsed, errs, used_att in ex.map(run_one, plan["soc_plans"]):
+                soc = sp["soc"]
+                if not parsed:
+                    failures.append({"soc": soc, "errors": errs, "attempt": used_att, "response_id": res.get("response_id") if res else ""})
+                    print(f"  [draw2v2 {slug}] {soc} FAILED: {errs[:3]}")
+                    continue
+                meta = {"condition": "TOP_pooled_PLOs_AOC_v2_rel", "mode": "reliability", "draw": 2, "temperature": 0.3, "response_id": res.get("response_id", "")}
+                by_id = {str(it["item_id"]): it for it in parsed["items"]}
+                for t in sp["tasks"]:
+                    it = by_id[t["task_id"]]
+                    row = aoc.build_row(pid, soc, sp["title"], t, it, cfg_stub, meta)
+                    mapped_pids = [plo_id_map.get(x, x) for x in (row.get("supporting_plo_ids") or "").split("|") if x]
+                    row["supporting_plo_ids"] = "|".join(mapped_pids)
+                    val_v1s, cred_v1s, _ = row["validated_classification"], float(row["credit"]), row["validation_status"]
+                    val_v1v2, cred_v1v2, st_v1v2 = v2.apply_validation_v2(
+                        row["proposed_classification"], it["stage1"], it["stage2"], "V1V2"
+                    )
+                    row["validated_v1_saved"] = val_v1s
+                    row["credit_v1_saved"] = cred_v1s
+                    row["validated_V1V2"] = val_v1v2
+                    row["credit_V1V2"] = cred_v1v2
+                    row["status_V1V2"] = st_v1v2
+                    row["attempt"] = used_att
+                    row["retried"] = "Y" if used_att > 0 else "N"
+                    draw2_rows.append(row)
+                print(f"  [draw2v2 {slug}] {soc} {sp['title'][:36]:36} | ${float(res.get('cost_usd') or 0):.5f}")
+
+        if failures:
+            (outdir / "reliability_v2_failures.json").write_text(json.dumps(failures, indent=2), encoding="utf-8")
+
+        wr_csv(outdir / "reliability_v2_task_judgments.csv", draw2_rows)
+
+        d1_idx = {(r["onetsoc_code"], r["task_id"]): r for r in plan["draw1_rows"]}
+        d2_idx = {(r["onetsoc_code"], r["task_id"]): r for r in draw2_rows}
+
+        summary_rows = []
+        rel_by_soc = {}
+        for sp in plan["soc_plans"]:
+            soc = sp["soc"]
+            keys = [(soc, t["task_id"]) for t in sp["tasks"] if (soc, t["task_id"]) in d1_idx and (soc, t["task_id"]) in d2_idx]
+            n = len(keys)
+            if n == 0:
+                continue
+
+            d1_v1s, d2_v1s = [], []
+            d1_v1v2, d2_v1v2 = [], []
+            for k in keys:
+                r1, r2 = d1_idx[k], d2_idx[k]
+                d1_v1s.append(r1.get("validated_classification_v1_saved", r1["validated_classification"]))
+                d1_v1v2.append(r1["validated_classification"])
+                d2_v1s.append(r2["validated_v1_saved"])
+                d2_v1v2.append(r2["validated_V1V2"])
+
+            def metrics(a, b):
+                exact = sum(1 for x, y in zip(a, b) if x == y)
+                pos_a = [x in POSITIVE for x in a]
+                pos_b = [y in POSITIVE for y in b]
+                pz_agree = sum(1 for x, y in zip(pos_a, pos_b) if x == y)
+                n_pos_a = sum(pos_a)
+                both_pos = sum(1 for x, y in zip(pos_a, pos_b) if x and y)
+                ret = (both_pos / n_pos_a) if n_pos_a > 0 else None
+                sk_a = sum(1 for x in a if x == "supporting_knowledge") / n
+                sk_b = sum(1 for y in b if y == "supporting_knowledge") / n
+                return exact, pz_agree, n_pos_a, sum(pos_b), both_pos, ret, sk_a, sk_b
+
+            ex_s, pz_s, pa_s, pb_s, bp_s, ret_s, ska_s, skb_s = metrics(d1_v1s, d2_v1s)
+            ex_2, pz_2, pa_2, pb_2, bp_2, ret_2, ska_2, skb_2 = metrics(d1_v1v2, d2_v1v2)
+
+            summary_rows.append({
+                "run": slug,
+                "onetsoc_code": soc,
+                "title": sp["title"],
+                "n_tasks": n,
+                "exact_agreement_v1_saved": round(ex_s / n, 4),
+                "pos_vs_zero_agreement_v1_saved": round(pz_s / n, 4),
+                "draw1_pos_v1_saved": pa_s,
+                "draw2_pos_v1_saved": pb_s,
+                "both_pos_v1_saved": bp_s,
+                "positive_retention_v1_saved": round(ret_s, 4) if ret_s is not None else "",
+                "sk_share_draw1_v1_saved": round(ska_s, 4),
+                "sk_share_draw2_v1_saved": round(skb_s, 4),
+                "exact_agreement_V1V2": round(ex_2 / n, 4),
+                "pos_vs_zero_agreement_V1V2": round(pz_2 / n, 4),
+                "draw1_pos_V1V2": pa_2,
+                "draw2_pos_V1V2": pb_2,
+                "both_pos_V1V2": bp_2,
+                "positive_retention_V1V2": round(ret_2, 4) if ret_2 is not None else "",
+                "sk_share_draw1_V1V2": round(ska_2, 4),
+                "sk_share_draw2_V1V2": round(skb_2, 4),
+            })
+            rel_by_soc[soc] = {"stable_positives": bp_2}
+
+        wr_csv(outdir / "reliability_v2_summary.csv", summary_rows)
+
+        # Regenerate coverage and suggestion tables using v2 judgments + v2 draw-2 stable_positives
+        rk = rd_csv(outdir / "candidate_soc_rankings.csv")
+        for r in rk:
+            r["rank_task_best_im"] = int(r["rank_task_best_im"])
+            r["rank_rrf"] = int(r["rank_rrf"])
+            r["rank_mean_plo_max"] = int(r["rank_mean_plo_max"])
+            r["task_best_im"] = float(r["task_best_im"])
+            r["task_best_im_nohub"] = float(r["task_best_im_nohub"])
+            r["rrf_score"] = float(r["rrf_score"])
+        panel_typed = []
+        rk_map = {r["onetsoc_code"]: r for r in rk}
+        for p in plan["panel"]:
+            r = rk_map[p["onetsoc_code"]]
+            panel_typed.append({
+                **r,
+                "selection_source": p["selection_source"],
+                "is_negative_control": p["is_negative_control"],
+            })
+        hub_rows = rd_csv(outdir / "hub_tasks.csv")
+        lma_bench = load_lma_benchmark(top_code)
+        build_coverage_and_suggestions(
+            plan["td"],
+            rk,
+            panel_typed,
+            plan["draw1_rows"],
+            hub_rows,
+            lma_bench,
+            outdir,
+            reliability_by_soc=rel_by_soc,
+        )
+        all_summaries[slug] = summary_rows
+    return all_summaries
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="TOP-level Program-to-SOC Alignment Pipeline v2.")
     ap.add_argument("--top", default="", help="4+2 TOP code, e.g. 0956.50")
@@ -1567,6 +1836,7 @@ def main() -> int:
     ap.add_argument("--lma-max-knowledge-frac", type=float, default=0.50)
     ap.add_argument("--embed-only", action="store_true", help="Execute query embeddings + retrieval + dry-run panel, no LLM judging")
     ap.add_argument("--reliability", action="store_true", help="Item 5: execute Draw 2 reliability check on saved Item 1-4 TOP runs")
+    ap.add_argument("--reliability-v2", action="store_true", help="Execute Draw 2 reliability check on v2 title-blind runs + regenerate v2 suggestions")
     ap.add_argument("--reliability-slugs", default="0956_50,0708_10,0113_00")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--execute", action="store_true")
@@ -1580,6 +1850,11 @@ def main() -> int:
     if args.reliability:
         slugs = [s.strip() for s in args.reliability_slugs.split(",") if s.strip()]
         run_reliability_draw2(slugs, execute=execute, workers=args.workers, budget=budget)
+        return 0
+
+    if args.reliability_v2:
+        slugs = [s.strip() for s in args.reliability_slugs.split(",") if s.strip()]
+        run_reliability_v2_draw2(slugs, execute=execute, workers=args.workers, budget=budget)
         return 0
 
     if not args.top:

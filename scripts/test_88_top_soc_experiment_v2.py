@@ -154,10 +154,12 @@ class TestTopSocExperimentV2(unittest.TestCase):
             self.assertEqual(len(sug), 1)
             self.assertEqual(sug[0]["onetsoc_code"], "51-9999.00")
             self.assertEqual(sug[0]["stable_positives"], "1")
+            self.assertEqual(sug[0]["source_run"], "v2_title_blind")
             self.assertEqual(sug[0]["rank_suppressed"], "Y")
             ret_u = m88.rd_csv(out / "suggested_socs_retrieval_only.csv")
             self.assertEqual(len(ret_u), 1)
             self.assertEqual(ret_u[0]["status"], "unjudged")
+            self.assertEqual(ret_u[0]["source_run"], "v2_title_blind")
 
 
 if __name__ == "__main__":
