@@ -126,6 +126,11 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
       div(
         class = "container-fluid py-2",
         uiOutput("crosswalk_header_ui"),
+        div(
+          class = "d-flex gap-4 align-items-center mb-1",
+          checkboxInput("cw_hide_all_other", "Hide All Other", value = FALSE),
+          checkboxInput("cw_hide_education", "Hide education/teaching (25-xxxx)", value = FALSE)
+        ),
         p(class = "text-muted small mb-2", "Click any row in Crosswalk to inspect the O*NET occupation description and task-level evidence below."),
         DTOutput("crosswalk_table"),
         hr(),
@@ -139,15 +144,17 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
         class = "container-fluid py-2",
         fluidRow(
           column(
-            width = 7,
+            width = 8,
             div(
-              class = "d-flex gap-4 align-items-center",
+              class = "d-flex flex-wrap gap-3 align-items-center",
               checkboxInput("show_suppressed", "Show rank_suppressed rows (n_positive < 2)", value = FALSE),
-              checkboxInput("hide_job_zone_45", "Hide bachelor's+ (Job Zone 4\u20135)", value = FALSE)
+              checkboxInput("hide_job_zone_45", "Hide bachelor's+ (Job Zone 4\u20135)", value = FALSE),
+              checkboxInput("sug_hide_all_other", "Hide All Other", value = FALSE),
+              checkboxInput("sug_hide_education", "Hide education/teaching (25-xxxx)", value = FALSE)
             )
           ),
           column(
-            width = 5,
+            width = 4,
             class = "text-end",
             downloadButton("dl_suggestions", "Download Suggestions CSV", class = "btn-sm btn-outline-primary me-2"),
             downloadButton("dl_evidence", "Download Evidence CSV", class = "btn-sm btn-outline-secondary")
@@ -195,6 +202,11 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
         div(
           class = "alert alert-info py-2",
           "Retrieval-only occupations (top 25 by task_best_im or RRF that were not judged by the LLM). Cosine similarity does not prove competency alignment."
+        ),
+        div(
+          class = "d-flex gap-4 align-items-center mb-2",
+          checkboxInput("ret_hide_all_other", "Hide All Other", value = FALSE),
+          checkboxInput("ret_hide_education", "Hide education/teaching (25-xxxx)", value = FALSE)
         ),
         DTOutput("retrieval_only_table")
       )
@@ -300,11 +312,23 @@ server <- function(input, output, session) {
     )
   })
 
-  output$crosswalk_table <- renderDT({
+  filtered_crosswalk <- reactive({
     d <- current_data()
     df <- d$crosswalk
+    if (is.null(df) || nrow(df) == 0) return(df)
+    if (isTRUE(input$cw_hide_all_other) && "all_other" %in% names(df)) {
+      df <- df[df$all_other != "Y", , drop = FALSE]
+    }
+    if (isTRUE(input$cw_hide_education) && "education" %in% names(df)) {
+      df <- df[df$education != "Y", , drop = FALSE]
+    }
+    df
+  })
+
+  output$crosswalk_table <- renderDT({
+    df <- filtered_crosswalk()
     if (is.null(df) || nrow(df) == 0) {
-      return(datatable(data.frame(Message = "No crosswalk entries for this TOP code."), options = list(dom = "t"), rownames = FALSE))
+      return(datatable(data.frame(Message = "No matching crosswalk entries under current filters."), options = list(dom = "t"), rownames = FALSE))
     }
     disp <- data.frame(
       `SOC-6` = df$soc6,
@@ -333,7 +357,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$crosswalk_table_rows_selected, {
     idx <- input$crosswalk_table_rows_selected
-    df <- current_data()$crosswalk
+    df <- filtered_crosswalk()
     if (!is.null(idx) && length(idx) == 1 && idx >= 1 && idx <= nrow(df)) {
       code <- df$best_onetsoc_code[idx]
       if (!is.null(code) && nzchar(code)) {
@@ -352,6 +376,12 @@ server <- function(input, output, session) {
     }
     if (isTRUE(input$hide_job_zone_45)) {
       df <- df[is.na(df$job_zone) | df$job_zone < 4L, , drop = FALSE]
+    }
+    if (isTRUE(input$sug_hide_all_other) && "all_other" %in% names(df)) {
+      df <- df[df$all_other != "Y", , drop = FALSE]
+    }
+    if (isTRUE(input$sug_hide_education) && "education" %in% names(df)) {
+      df <- df[df$education != "Y", , drop = FALSE]
     }
     df
   })
@@ -536,9 +566,21 @@ server <- function(input, output, session) {
     datatable(disp, rownames = FALSE, options = list(pageLength = 25))
   })
 
-  output$retrieval_only_table <- renderDT({
+  filtered_retrieval_only <- reactive({
     d <- current_data()
     df <- d$retrieval_only
+    if (is.null(df) || nrow(df) == 0) return(df)
+    if (isTRUE(input$ret_hide_all_other) && "all_other" %in% names(df)) {
+      df <- df[df$all_other != "Y", , drop = FALSE]
+    }
+    if (isTRUE(input$ret_hide_education) && "education" %in% names(df)) {
+      df <- df[df$education != "Y", , drop = FALSE]
+    }
+    df
+  })
+
+  output$retrieval_only_table <- renderDT({
+    df <- filtered_retrieval_only()
     if (is.null(df) || nrow(df) == 0) {
       return(datatable(data.frame(Message = "None."), options = list(dom = "t"), rownames = FALSE))
     }
@@ -553,6 +595,7 @@ server <- function(input, output, session) {
       `task_best_im` = round(df$task_best_im, 4),
       `task_best_im_nohub` = round(df$task_best_im_nohub, 4),
       `RRF Score` = round(df$rrf_score, 4),
+      Flags = if ("flags" %in% names(df)) df$flags else "",
       check.names = FALSE,
       stringsAsFactors = FALSE
     )
@@ -597,6 +640,13 @@ server <- function(input, output, session) {
         tags$li(tags$code("not_evaluable"), ": 0 positive tasks on a thin or knowledge-worded PLO pool (unique PLOs < 20 or knowledge-verb share > 50%)."),
         tags$li(tags$code("no_onet_tasks"), ": no detailed O*NET-SOC code under that 6-digit SOC has eligible Core Tasks in O*NET 31.0."),
         tags$li(tags$code("failed"), ": all mapped detailed O*NET-SOC codes failed LLM JSON/evidence validation after retries.")
+      ),
+      tags$h5("Display Tag Definitions"),
+      tags$ul(
+        tags$li(tags$code("All Other \u2014 LMA data only at 6-digit level"), " (", tags$code("all_other"), "): 6-digit SOC ends in 9 (BLS residual 'All Other' occupation; COE Labor Market Assessments evaluate these only at the 6-digit SOC level, never by detailed O*NET extension)."),
+        tags$li(tags$code("education"), " (", tags$code("education"), "): 6-digit SOC starts with ", tags$code("25-"), " (Educational Instruction and Library Occupations; surfaced as a display/filter tag only, never excluded from judging or results)."),
+        tags$li(tags$code("bachelor's+ (Job Zone 4\u20135)"), ": O*NET Job Zone 4 or 5 occupation (typically requires a bachelor's degree or higher)."),
+        tags$li(tags$code("low PLO similarity"), ": Crosswalk SOC judged with 0 positive tasks whose best retrieval rank (", tags$code("rank_task_best_im"), ") is > 100.")
       ),
       tags$h5("Run & Methodology Metadata"),
       tags$ul(

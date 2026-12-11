@@ -75,8 +75,10 @@ parse_college_from_lma <- function(rec) {
 
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
 
+ALL_OTHER_FLAG <- "All Other \u2014 LMA data only at 6-digit level"
+
 build_flags_vec <- function(rank_suppressed, max_plo_share, n_pos_hub, n_pos,
-                            soc6_all_other, job_zone, stable_pos) {
+                            soc6_all_other, soc6_education, job_zone, stable_pos) {
   vapply(seq_along(rank_suppressed), function(i) {
     f <- character(0)
     if (identical(rank_suppressed[i], "Y")) f <- c(f, "rank_suppressed")
@@ -84,7 +86,8 @@ build_flags_vec <- function(rank_suppressed, max_plo_share, n_pos_hub, n_pos,
     if (!is.na(n_pos[i]) && n_pos[i] > 0 && !is.na(n_pos_hub[i]) && n_pos_hub[i] == n_pos[i]) {
       f <- c(f, "hub-only positives")
     }
-    if (identical(soc6_all_other[i], "Y")) f <- c(f, "All Other")
+    if (identical(soc6_all_other[i], "Y")) f <- c(f, ALL_OTHER_FLAG)
+    if (identical(soc6_education[i], "Y")) f <- c(f, "education")
     if (!is.na(job_zone[i]) && job_zone[i] >= 4L) f <- c(f, "bachelor's+ (Job Zone 4\u20135)")
     if (!is.na(n_pos[i]) && n_pos[i] > 0 && !is.na(stable_pos[i]) && stable_pos[i] < (n_pos[i] / 2)) {
       f <- c(f, "unstable")
@@ -107,6 +110,8 @@ build_all <- function(repo_root = resolve_repo_root(),
   cw_dir <- file.path(repo_root, "data", "crosswalk")
   cw_top_soc_path <- file.path(cw_dir, "crosswalk_top_soc.csv")
   cw_soc_attr_path <- file.path(cw_dir, "crosswalk_soc_attributes.csv")
+  cw_soc2onet_path <- file.path(cw_dir, "soc2018_to_onet.csv")
+  cw_unmapped_path <- file.path(cw_dir, "unmapped_socs.csv")
   cw_manifest_path <- file.path(cw_dir, "crosswalk_manifest.json")
 
   if (!file.exists(onet_db)) stop("Missing ", onet_db)
@@ -114,6 +119,7 @@ build_all <- function(repo_root = resolve_repo_root(),
   if (!file.exists(lma_json_path)) stop("Missing LMA JSON: ", lma_json_path)
   if (!file.exists(cw_top_soc_path)) stop("Missing crosswalk CSV: ", cw_top_soc_path, " (run Rscript app/prepare_crosswalk.R)")
   if (!file.exists(cw_soc_attr_path)) stop("Missing crosswalk attributes CSV: ", cw_soc_attr_path)
+  if (!file.exists(cw_soc2onet_path)) stop("Missing soc2018_to_onet CSV: ", cw_soc2onet_path)
   if (!file.exists(cw_manifest_path)) stop("Missing crosswalk manifest: ", cw_manifest_path)
 
   kv_regex <- read_knowledge_regex(val_py_path)
@@ -150,10 +156,13 @@ build_all <- function(repo_root = resolve_repo_root(),
 
   cw_top_soc_all <- read_str_csv(cw_top_soc_path)
   cw_soc_attr_all <- read_str_csv(cw_soc_attr_path)
+  cw_soc2onet_all <- read_str_csv(cw_soc2onet_path)
+  cw_unmapped_all <- if (file.exists(cw_unmapped_path)) read_str_csv(cw_unmapped_path) else data.frame()
   cw_manifest <- jsonlite::fromJSON(cw_manifest_path, simplifyVector = TRUE)
 
   cw_attr_by_soc <- split(cw_soc_attr_all, cw_soc_attr_all$soc6)
   cw_tops_by_soc <- split(cw_top_soc_all$top, cw_top_soc_all$soc6)
+  cw_onet_by_soc <- split(cw_soc2onet_all$onetsoc_code, cw_soc2onet_all$crosswalk_soc)
 
   v2_dirs <- sort(Sys.glob(file.path(repo_root, "outputs", "run_top_*_v2")))
   v2_dirs <- v2_dirs[file.exists(file.path(v2_dirs, "judged_soc_summary.csv"))]
@@ -186,6 +195,8 @@ build_all <- function(repo_root = resolve_repo_root(),
     "scripts/aoc_validation_v2.py" = sha256_or_na(val_py_path),
     "data/crosswalk/crosswalk_top_soc.csv" = sha256_or_na(cw_top_soc_path),
     "data/crosswalk/crosswalk_soc_attributes.csv" = sha256_or_na(cw_soc_attr_path),
+    "data/crosswalk/soc2018_to_onet.csv" = sha256_or_na(cw_soc2onet_path),
+    "data/crosswalk/unmapped_socs.csv" = sha256_or_na(cw_unmapped_path),
     "crosswalk_workbook_sha256" = cw_manifest$workbook_sha256 %||% NA_character_
   )
 
@@ -374,6 +385,7 @@ build_all <- function(repo_root = resolve_repo_root(),
       cov_df$rank_mean_plo_max <- as.integer(cov_df$rank_mean_plo_max)
       cov_df$job_zone <- unname(jz_lookup[cov_df$onetsoc_code])
       cov_df$soc6_all_other <- ifelse(substr(cov_df$soc6, 7, 7) == "9", "Y", "N")
+      cov_df$soc6_education <- ifelse(startsWith(cov_df$soc6, "25-"), "Y", "N")
       sp_map <- vapply(cov_df$onetsoc_code, function(s) {
         sub_ev <- evidence_df[evidence_df$onetsoc_code == s &
                                 evidence_df$validated_classification %in% POS_LABELS &
@@ -387,6 +399,7 @@ build_all <- function(repo_root = resolve_repo_root(),
         cov_df$n_positive_hub_only,
         cov_df$n_positive,
         cov_df$soc6_all_other,
+        cov_df$soc6_education,
         cov_df$job_zone,
         cov_df$stable_positives
       )
@@ -425,8 +438,9 @@ build_all <- function(repo_root = resolve_repo_root(),
     cw_rows <- lapply(seq_len(nrow(cw_top_df)), function(i) {
       r_cw <- cw_top_df[i, , drop = FALSE]
       s6 <- r_cw$soc6
-      sub_cov <- if (nrow(cov_df) > 0) cov_df[cov_df$soc6 == s6, , drop = FALSE] else data.frame()
-      sub_rk <- if (nrow(ranks_df) > 0) ranks_df[ranks_df$soc6 == s6, , drop = FALSE] else data.frame()
+      mapped_o8 <- unique(cw_onet_by_soc[[s6]] %||% character(0))
+      sub_cov <- if (nrow(cov_df) > 0 && length(mapped_o8) > 0) cov_df[cov_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
+      sub_rk <- if (nrow(ranks_df) > 0 && length(mapped_o8) > 0) ranks_df[ranks_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
 
       best_rk <- if (nrow(sub_rk) > 0) {
         sub_rk[order(sub_rk$rank_task_best_im, sub_rk$onetsoc_code), , drop = FALSE][1, ]
@@ -468,15 +482,20 @@ build_all <- function(repo_root = resolve_repo_root(),
         }
       }
 
+      is_all_other <- identical(substr(s6, 7, 7), "9")
+      is_edu <- startsWith(s6, "25-")
       cw_flags <- character(0)
-      if (identical(st, "not_documented") && !is.na(best_rk_num) && best_rk_num > low_sim_rank_thr) {
+      if (!is.na(pos_val) && pos_val == 0L && !is.na(best_rk_num) && best_rk_num > low_sim_rank_thr) {
         cw_flags <- c(cw_flags, "low PLO similarity")
+      }
+      if (is_all_other) {
+        cw_flags <- c(cw_flags, ALL_OTHER_FLAG)
+      }
+      if (is_edu) {
+        cw_flags <- c(cw_flags, "education")
       }
       if (!is.na(jz_val) && jz_val >= 4L) {
         cw_flags <- c(cw_flags, "bachelor's+ (Job Zone 4\u20135)")
-      }
-      if (identical(substr(s6, 7, 7), "9")) {
-        cw_flags <- c(cw_flags, "All Other")
       }
 
       data.frame(
@@ -496,6 +515,8 @@ build_all <- function(repo_root = resolve_repo_root(),
         best_retrieval_code = best_rk_code,
         state = st,
         state_order = state_rank_map[[st]] %||% 99L,
+        all_other = ifelse(is_all_other, "Y", "N"),
+        education = ifelse(is_edu, "Y", "N"),
         flags = paste(cw_flags, collapse = "; "),
         stringsAsFactors = FALSE
       )
@@ -511,7 +532,8 @@ build_all <- function(repo_root = resolve_repo_root(),
         entry_ed_bls = character(0), added_by_coe = character(0), coverage = numeric(0),
         positives = integer(0), direct = integer(0), stable_positives = integer(0),
         best_retrieval_rank = integer(0), best_retrieval_code = character(0),
-        state = character(0), state_order = integer(0), flags = character(0),
+        state = character(0), state_order = integer(0),
+        all_other = character(0), education = character(0), flags = character(0),
         stringsAsFactors = FALSE
       )
     }
@@ -546,6 +568,8 @@ build_all <- function(repo_root = resolve_repo_root(),
         length(pos_colleges_by_soc[[s]] %||% character(0))
       }, integer(1))
       sug_df$soc6_all_other <- ifelse(substr(sug_df$soc6, 7, 7) == "9", "Y", "N")
+      sug_df$all_other <- sug_df$soc6_all_other
+      sug_df$education <- ifelse(startsWith(sug_df$soc6, "25-"), "Y", "N")
       sug_df$onet_detail_only <- ifelse(!grepl("\\.00$", sug_df$onetsoc_code), "Y", "N")
 
       # Enrich from crosswalk_soc_attributes.csv + crosswalk_elsewhere
@@ -583,14 +607,18 @@ build_all <- function(repo_root = resolve_repo_root(),
         sug_df$max_single_plo_credit_share,
         sug_df$n_positive_hub_only,
         sug_df$n_positive,
-        sug_df$soc6_all_other,
+        sug_df$all_other,
+        sug_df$education,
         sug_df$job_zone,
         sug_df$stable_positives
       )
       sug_df <- sug_df %>% dplyr::arrange(dplyr::desc(.data$weighted_coverage_V1V2), dplyr::desc(.data$n_positive))
+    } else if (ncol(sug_df) > 0) {
+      sug_df$all_other <- character(0)
+      sug_df$education <- character(0)
     }
 
-    # Enrich retrieval-only table with Job Zone
+    # Enrich retrieval-only table with Job Zone + all_other / education tags
     if (nrow(ret_df) > 0) {
       ret_df$rank_task_best_im <- as.integer(ret_df$rank_task_best_im)
       ret_df$rank_rrf <- as.integer(ret_df$rank_rrf)
@@ -600,7 +628,16 @@ build_all <- function(repo_root = resolve_repo_root(),
       ret_df$rrf_score <- as.numeric(ret_df$rrf_score)
       ret_df$job_zone <- unname(jz_lookup[ret_df$onetsoc_code])
       ret_df$soc6_all_other <- ifelse(substr(ret_df$soc6, 7, 7) == "9", "Y", "N")
+      ret_df$all_other <- ret_df$soc6_all_other
+      ret_df$education <- ifelse(startsWith(ret_df$soc6, "25-"), "Y", "N")
       ret_df$onet_detail_only <- ifelse(!grepl("\\.00$", ret_df$onetsoc_code), "Y", "N")
+      ret_df$flags <- vapply(seq_len(nrow(ret_df)), function(i) {
+        f <- character(0)
+        if (identical(ret_df$all_other[i], "Y")) f <- c(f, ALL_OTHER_FLAG)
+        if (identical(ret_df$education[i], "Y")) f <- c(f, "education")
+        if (!is.na(ret_df$job_zone[i]) && ret_df$job_zone[i] >= 4L) f <- c(f, "bachelor's+ (Job Zone 4\u20135)")
+        paste(f, collapse = "; ")
+      }, character(1))
     }
 
     # Other-regions LMA table using exact 86 is_primary_or_listed logic
@@ -690,7 +727,8 @@ build_all <- function(repo_root = resolve_repo_root(),
         workbook_file = cw_manifest$workbook_file,
         revision_date = cw_manifest$revision_date,
         workbook_sha256 = cw_manifest$workbook_sha256,
-        n_crosswalk_soc6 = nrow(crosswalk_df)
+        n_crosswalk_soc6 = nrow(crosswalk_df),
+        unmapped_socs = cw_unmapped_all
       ),
       suggestions = sug_df,
       retrieval_only = ret_df,

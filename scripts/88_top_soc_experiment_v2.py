@@ -57,6 +57,7 @@ ONET_SQLITE = ROOT / "cache" / "onet31.sqlite"
 LEDGER = ROOT / "cache" / "api_usage.jsonl"
 LMA_JSON = ROOT.parent / "LMA_DB" / "output" / "coe_code_alignments.json"
 CROSSWALK_TOP_SOC_CSV = ROOT / "data" / "crosswalk" / "crosswalk_top_soc.csv"
+SOC2018_TO_ONET_CSV = ROOT / "data" / "crosswalk" / "soc2018_to_onet.csv"
 
 CATALOG_ROOTS = [
     ("PerkinsVDashboard", ROOT.parent / "PerkinsVDashboard" / "out"),
@@ -648,32 +649,51 @@ def load_crosswalk_soc6(top_code: str, crosswalk_path: Path | None = None) -> tu
     return sorted(cw_by_soc6.keys()), cw_by_soc6
 
 
+def load_soc2018_to_onet(soc2onet_path: Path | None = None) -> dict[str, list[str]]:
+    """Load data/crosswalk/soc2018_to_onet.csv mapping crosswalk_soc -> list of O*NET-SOC 2019 codes."""
+    p = soc2onet_path or SOC2018_TO_ONET_CSV
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"Missing {p}. Run `Rscript app/prepare_crosswalk.R` first."
+        )
+    by_s6: dict[str, list[str]] = collections.defaultdict(list)
+    seen: dict[str, set[str]] = collections.defaultdict(set)
+    for r in rd_csv(p):
+        cs = (r.get("crosswalk_soc") or "").strip()
+        o8 = (r.get("onetsoc_code") or "").strip()
+        if cs and o8 and o8 not in seen[cs]:
+            seen[cs].add(o8)
+            by_s6[cs].append(o8)
+    return dict(by_s6)
+
+
 def map_crosswalk_to_onet_panel(
     cw_soc6_list: list[str],
     soc_rankings: list[dict],
     max_per_soc6: int = 6,
+    soc2onet_map: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], list[dict]]:
-    """Map each crosswalk soc6 to detailed O*NET-SOC codes with eligible Core Tasks (max 6 per soc6,
-    chosen by best task_best_im rank then code order). Also returns no_onet_tasks records."""
-    by_soc6: dict[str, list[dict]] = collections.defaultdict(list)
-    for r in soc_rankings:
-        by_soc6[r["soc6"]].append(r)
+    """Map each crosswalk soc6 to detailed O*NET-SOC codes using soc2018_to_onet.csv
+    (max 6 per soc6, chosen by best task_best_im rank then code order).
+    A soc6 with no mapped detailed code that has eligible Core Tasks stays no_onet_tasks."""
+    if soc2onet_map is None:
+        soc2onet_map = load_soc2018_to_onet()
+    rank_by_code = {r["onetsoc_code"]: r for r in soc_rankings}
 
     selected_codes: list[str] = []
     no_onet_tasks: list[dict] = []
     for s6 in sorted(set(cw_soc6_list)):
-        cands = sorted(
-            by_soc6.get(s6, []),
-            key=lambda r: (int(r["rank_task_best_im"]), r["onetsoc_code"]),
-        )
+        mapped_o8 = soc2onet_map.get(s6, [])
+        cands = [rank_by_code[o8] for o8 in mapped_o8 if o8 in rank_by_code]
+        cands.sort(key=lambda r: (int(r["rank_task_best_im"]), r["onetsoc_code"]))
         if not cands:
             no_onet_tasks.append({
                 "onetsoc_code": s6,
                 "soc6": s6,
-                "occupation_title": "(crosswalk soc6; no O*NET detailed code with eligible Core Tasks)",
+                "occupation_title": "(crosswalk soc6; no mapped O*NET detailed code with eligible Core Tasks)",
                 "selection_source": "crosswalk",
                 "coverage": "no_onet_tasks",
-                "reason": "no_onet_tasks",
+                "reason": "no_onet_tasks" if mapped_o8 else "unmapped_and_no_onet_tasks",
             })
             continue
         for r in cands[:max_per_soc6]:
@@ -690,15 +710,18 @@ def select_judged_panel_v2(
     extra_socs: list[str] | None = None,
     crosswalk_soc6: list[str] | None = None,
     max_cw_per_soc6: int = 6,
+    soc2onet_map: dict[str, list[str]] | None = None,
 ) -> list[dict]:
-    """Union of retrieval top-K, crosswalk detailed codes (max 6/soc6), LMA SOCs, and controls."""
+    """Union of retrieval top-K, crosswalk detailed codes (max 6/soc6 via soc2018_to_onet), LMA SOCs, and controls."""
     tb_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_task_best_im"])[:top_k_judge]]
     rrf_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_rrf"])[:top_k_judge]]
     plo_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_mean_plo_max"])[:top_k_judge]]
 
     cw_socs: list[str] = []
     if crosswalk_soc6:
-        cw_socs, _ = map_crosswalk_to_onet_panel(crosswalk_soc6, soc_rankings, max_per_soc6=max_cw_per_soc6)
+        cw_socs, _ = map_crosswalk_to_onet_panel(
+            crosswalk_soc6, soc_rankings, max_per_soc6=max_cw_per_soc6, soc2onet_map=soc2onet_map
+        )
 
     lma_socs: list[str] = []
     if include_lma_in_panel:
@@ -848,6 +871,48 @@ def assert_no_top_leak_in_messages(msgs: list[dict], top_code: str, top_title: s
         raise AssertionError(f"TOP title {top_title!r} leaked into non-PLO prompt text!")
 
 
+def build_retry_salts(outdir: Path) -> dict[str, str]:
+    """Check prior validation_failures.json and pipeline_status.json to determine retry salt suffix
+    '|retry<N>' (N increments per rerun) for SOCs that previously failed."""
+    retry_counts: dict[str, int] = collections.defaultdict(int)
+    st_path = outdir / "pipeline_status.json"
+    if st_path.is_file():
+        try:
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+            for k, v in (st.get("retry_counts_by_soc") or {}).items():
+                retry_counts[k] = max(retry_counts[k], int(v))
+            for f in (st.get("failed_socs") or []):
+                s = f.get("soc")
+                if s and retry_counts[s] == 0:
+                    retry_counts[s] = 1
+        except Exception:
+            pass
+    vf_path = outdir / "validation_failures.json"
+    prev_failed = set()
+    if vf_path.is_file():
+        try:
+            for f in json.loads(vf_path.read_text(encoding="utf-8")):
+                s = f.get("soc")
+                if s:
+                    prev_failed.add(s)
+        except Exception:
+            pass
+    if st_path.is_file():
+        try:
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+            for f in (st.get("failed_socs") or []):
+                if f.get("soc"):
+                    prev_failed.add(f["soc"])
+        except Exception:
+            pass
+
+    salts: dict[str, str] = {}
+    for s in sorted(prev_failed):
+        n = retry_counts[s] + 1 if retry_counts[s] > 0 else 1
+        salts[s] = f"|retry{n}"
+    return salts
+
+
 def run_judging_v2(
     top_data: dict,
     panel: list[dict],
@@ -858,6 +923,7 @@ def run_judging_v2(
     execute: bool,
     workers: int = 4,
     hub_lookup: dict[tuple[str, str], str] | None = None,
+    retry_salts_by_soc: dict[str, str] | None = None,
 ):
     aoc = load_module("aoc63", SCRIPTS / "65_round63_evaluate.py")
     top_code = top_data["top_code"]
@@ -934,6 +1000,7 @@ def run_judging_v2(
         parsed = None
         res = None
         last_attempt = 0
+        retry_suffix = (retry_salts_by_soc or {}).get(soc, "")
         for attempt in range(3):
             last_attempt = attempt
             res = orc.chat(
@@ -944,8 +1011,8 @@ def run_judging_v2(
                 max_tokens=24000,
                 response_format="json_object",
                 cache_dir=cache_dir,
-                cache_salt=f"top_{top_code}_v2|{soc}|a{attempt}",
-                record_extra={"top_code": top_code, "soc": soc, "attempt": attempt, "v": 2},
+                cache_salt=f"top_{top_code}_v2|{soc}|a{attempt}{retry_suffix}",
+                record_extra={"top_code": top_code, "soc": soc, "attempt": attempt, "v": 2, "retry_suffix": retry_suffix},
             )
             try:
                 cand = aoc.parse_json(res["content"])
@@ -2002,6 +2069,8 @@ def main() -> int:
 
     controls, control_log = resolve_controls(soc_rankings, lma_bench)
     extra = [x.strip() for x in args.extra_socs.split(",") if x.strip()]
+    if not args.no_lma_in_panel or True:
+        pass
     cw_soc6_list = []
     no_onet_tasks = []
     if CROSSWALK_TOP_SOC_CSV.is_file():
@@ -2020,6 +2089,7 @@ def main() -> int:
     print(f"Panel written to {outdir / 'judged_soc_panel.csv'} ({len(panel)} SOCs); controls={controls}")
 
     judge_exec = execute and (not args.embed_only)
+    retry_salts = build_retry_salts(outdir) if judge_exec else {}
     judgments, scores, val_failures = run_judging_v2(
         top_data,
         panel,
@@ -2030,6 +2100,7 @@ def main() -> int:
         execute=judge_exec,
         workers=args.workers,
         hub_lookup=hub_lookup,
+        retry_salts_by_soc=retry_salts,
     )
 
     manifest = {

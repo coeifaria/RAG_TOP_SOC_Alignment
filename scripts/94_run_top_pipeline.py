@@ -590,10 +590,11 @@ def estimate_top_cost(
         panel_socs = [p["onetsoc_code"] for p in panel]
         panel_exact = True
     else:
-        # Uncached new TOP: include known crosswalk detailed codes + representative 15 retrieval/LMA/control SOCs
+        # Uncached new TOP: include known crosswalk detailed codes (via soc2018_to_onet) + representative 15 SOCs
+        soc2onet_map = m88.load_soc2018_to_onet()
         cw_dets = []
         for s6 in cw_soc6_list:
-            cands = sorted(s for s in tasks_by_soc if s[:7] == s6)
+            cands = sorted(o8 for o8 in soc2onet_map.get(s6, []) if o8 in tasks_by_soc)
             cw_dets.extend(cands[:6])
         other_socs = [s for s in sorted(tasks_by_soc.keys()) if s not in cw_dets][:15]
         panel_socs = cw_dets + other_socs
@@ -681,13 +682,13 @@ def run_pipeline(
 
     acquired, lock_info = acquire_lock(top_code, logger.log)
     if not acquired:
-        # Record locked info in status_path only when not overwriting a running same-TOP status;
-        # always write a deterministic lock_holder summary or locked status if different/absent
+        # Record locked info in status_path ONLY when status_path does not exist yet
+        # (never overwrite an existing completed or running status file).
         lock_msg = (
             f"Another run is active: TOP {lock_info.get('top_code', '?')}, "
             f"PID {lock_info.get('pid', '?')}, started {lock_info.get('started', '?')}"
         )
-        if not status_path.is_file() or lock_info.get("top_code") != top_code:
+        if not status_path.is_file():
             write_status(status_path, {
                 "top": top_code,
                 "slug": slug,
@@ -706,6 +707,13 @@ def run_pipeline(
     prev_was_done = (
         force_rerun and dry_run and (outdir / "suggested_socs.csv").is_file() and (outdir / "reliability_v2_summary.csv").is_file()
     )
+    prev_retry_counts = {}
+    if status_path.is_file():
+        try:
+            _prev_st = json.loads(status_path.read_text(encoding="utf-8"))
+            prev_retry_counts = dict(_prev_st.get("retry_counts_by_soc") or {})
+        except Exception:
+            prev_retry_counts = {}
     status_obj = {
         "top": top_code,
         "slug": slug,
@@ -717,6 +725,7 @@ def run_pipeline(
         "spend_usd": ledger_spend_for_top(slug),
         "last_error": "",
         "stage_timings_s": {},
+        "retry_counts_by_soc": prev_retry_counts,
     }
     if not prev_was_done:
         write_status(status_path, status_obj)
@@ -896,9 +905,16 @@ def run_pipeline(
         t_s = time.time()
         status_obj["stage"] = "judge"
         write_status(status_path, status_obj)
-        logger.log(f"Stage 4/7 judge: judging {len(panel)} SOCs (workers={workers}, T=0.0, V1V2)")
+        retry_salts = m88.build_retry_salts(outdir)
+        if retry_salts:
+            for rs_soc, rs_suf in retry_salts.items():
+                n_val = int(rs_suf.replace("|retry", ""))
+                prev_retry_counts[rs_soc] = n_val
+            status_obj["retry_counts_by_soc"] = prev_retry_counts
+        logger.log(f"Stage 4/7 judge: judging {len(panel)} SOCs (workers={workers}, T=0.0, V1V2, retry_salts={retry_salts})")
         judgments, scores, d1_failures = m88.run_judging_v2(
-            top_data, panel, tasks, controls, outdir, budget, execute=True, workers=workers, hub_lookup=hub_lookup
+            top_data, panel, tasks, controls, outdir, budget, execute=True, workers=workers, hub_lookup=hub_lookup,
+            retry_salts_by_soc=retry_salts,
         )
         manifest = {
             "run_id": f"run_top_{slug}_v2",

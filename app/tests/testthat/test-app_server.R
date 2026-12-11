@@ -25,6 +25,12 @@ testthat::test_that("Crosswalk tab loads for each TOP, hide JZ 4-5 toggle works,
         top_slug = sl,
         show_suppressed = FALSE,
         hide_job_zone_45 = FALSE,
+        cw_hide_all_other = FALSE,
+        cw_hide_education = FALSE,
+        sug_hide_all_other = FALSE,
+        sug_hide_education = FALSE,
+        ret_hide_all_other = FALSE,
+        ret_hide_education = FALSE,
         cw_evidence_show_all = FALSE,
         evidence_show_all = FALSE
       )
@@ -33,6 +39,9 @@ testthat::test_that("Crosswalk tab loads for each TOP, hide JZ 4-5 toggle works,
       cw_hdr <- as.character(output$crosswalk_header_ui$html)
       testthat::expect_true(grepl("COE TOP-CIP-SOC Crosswalk, revision February 2025", cw_hdr, fixed = TRUE))
       testthat::expect_gt(nrow(d$crosswalk), 0L)
+      # Both toggles off -> exact row counts match untagged build
+      testthat::expect_equal(nrow(filtered_crosswalk()), nrow(d$crosswalk))
+      testthat::expect_equal(nrow(filtered_retrieval_only()), nrow(d$retrieval_only))
 
       # Crosswalk row click / selected_soc -> evidence view works
       cw_with_code <- d$crosswalk[nzchar(d$crosswalk$best_onetsoc_code), , drop = FALSE]
@@ -45,7 +54,8 @@ testthat::test_that("Crosswalk tab loads for each TOP, hide JZ 4-5 toggle works,
     }
 
     # Test Job Zone 4-5 hide toggle on 0708_10 (which has Job Zone 4-5 suggestions)
-    session$setInputs(top_slug = "0708_10", show_suppressed = TRUE, hide_job_zone_45 = FALSE)
+    session$setInputs(top_slug = "0708_10", show_suppressed = TRUE, hide_job_zone_45 = FALSE,
+                      sug_hide_all_other = FALSE, sug_hide_education = FALSE)
     s_all <- filtered_suggestions()
     testthat::expect_true(any(s_all$job_zone >= 4L))
     session$setInputs(hide_job_zone_45 = TRUE)
@@ -53,6 +63,55 @@ testthat::test_that("Crosswalk tab loads for each TOP, hide JZ 4-5 toggle works,
     testthat::expect_false(any(!is.na(s_no45$job_zone) & s_no45$job_zone >= 4L))
     expected_kept <- s_all[is.na(s_all$job_zone) | s_all$job_zone < 4L, , drop = FALSE]
     testthat::expect_equal(nrow(s_no45), nrow(expected_kept))
+
+    # Test Hide All Other and Hide education/teaching (25-xxxx) toggles on 1305_00 (has both tags)
+    session$setInputs(
+      top_slug = "1305_00",
+      show_suppressed = TRUE,
+      hide_job_zone_45 = FALSE,
+      cw_hide_all_other = FALSE,
+      cw_hide_education = FALSE,
+      sug_hide_all_other = FALSE,
+      sug_hide_education = FALSE,
+      ret_hide_all_other = FALSE,
+      ret_hide_education = FALSE
+    )
+    d13 <- current_data()
+    testthat::expect_equal(nrow(filtered_crosswalk()), nrow(d13$crosswalk))
+    testthat::expect_equal(nrow(filtered_suggestions()), nrow(d13$suggestions))
+    testthat::expect_equal(nrow(filtered_retrieval_only()), nrow(d13$retrieval_only))
+
+    # Crosswalk: Hide All Other hides only all_other == "Y"
+    session$setInputs(cw_hide_all_other = TRUE)
+    cw_no_ao <- filtered_crosswalk()
+    testthat::expect_false(any(cw_no_ao$all_other == "Y"))
+    testthat::expect_equal(nrow(cw_no_ao), sum(d13$crosswalk$all_other != "Y"))
+    session$setInputs(cw_hide_all_other = FALSE, cw_hide_education = TRUE)
+    cw_no_edu <- filtered_crosswalk()
+    testthat::expect_false(any(cw_no_edu$education == "Y"))
+    testthat::expect_equal(nrow(cw_no_edu), sum(d13$crosswalk$education != "Y"))
+
+    # Suggestions: Hide education hides only 25-xxxx
+    session$setInputs(sug_hide_education = TRUE)
+    sug_no_edu <- filtered_suggestions()
+    testthat::expect_false(any(sug_no_edu$education == "Y"))
+    testthat::expect_equal(nrow(sug_no_edu), sum(d13$suggestions$education != "Y"))
+    # Suggestions on 0708_10: Hide All Other hides only all_other == "Y"
+    session$setInputs(top_slug = "0708_10", show_suppressed = TRUE, sug_hide_all_other = TRUE, sug_hide_education = FALSE)
+    d07 <- current_data()
+    sug07_no_ao <- filtered_suggestions()
+    testthat::expect_false(any(sug07_no_ao$all_other == "Y"))
+    testthat::expect_equal(nrow(sug07_no_ao), sum(d07$suggestions$all_other != "Y"))
+
+    # Retrieved, not judged: Hide All Other + Hide education
+    session$setInputs(top_slug = "1305_00", ret_hide_all_other = TRUE, ret_hide_education = FALSE)
+    ret_no_ao <- filtered_retrieval_only()
+    testthat::expect_false(any(ret_no_ao$all_other == "Y"))
+    testthat::expect_equal(nrow(ret_no_ao), sum(d13$retrieval_only$all_other != "Y"))
+    session$setInputs(ret_hide_all_other = FALSE, ret_hide_education = TRUE)
+    ret_no_edu <- filtered_retrieval_only()
+    testthat::expect_false(any(ret_no_edu$education == "Y"))
+    testthat::expect_equal(nrow(ret_no_edu), sum(d13$retrieval_only$education != "Y"))
 
     # Check my SOC list: 51-4121 (on crosswalk) and 51-4192 (not on crosswalk) on 0956.50
     session$setInputs(

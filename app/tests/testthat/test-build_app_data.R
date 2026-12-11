@@ -13,6 +13,20 @@ testthat::test_that("crosswalk prep outputs exact counts and expected TOP SOC se
   testthat::expect_equal(man$counts$distinct_top_cip_pairs, 776L)
   testthat::expect_equal(man$counts$distinct_top_soc_pairs, 1685L)
   testthat::expect_equal(man$counts$rows_added_by_coe, 122L)
+  testthat::expect_equal(man$conflicts_count, 0L)
+
+  # Conflicts report no longer lists 29-2072 or 29-9021
+  conf_socs <- if (length(man$conflicts) > 0) vapply(man$conflicts, function(x) x$soc6, character(1)) else character(0)
+  testthat::expect_false(any(c("29-2072", "29-9021") %in% conf_socs))
+
+  # 25-9045 maps to 25-9042, 25-9043, 25-9049 in soc2018_to_onet.csv
+  s2o <- readr::read_csv(
+    file.path(cw_dir, "soc2018_to_onet.csv"),
+    col_types = readr::cols(.default = readr::col_character()),
+    show_col_types = FALSE
+  )
+  m_259045 <- sort(unique(s2o$soc2018_code[s2o$crosswalk_soc == "25-9045"]))
+  testthat::expect_equal(m_259045, c("25-9042", "25-9043", "25-9049"))
 
   cw_ts <- readr::read_csv(
     file.path(cw_dir, "crosswalk_top_soc.csv"),
@@ -85,6 +99,23 @@ testthat::test_that("all 5 TOPs have crosswalk states != not judged and suggesti
   d0113 <- readRDS(file.path(APP_DATA_DIR, "0113_00.rds"))
   testthat::expect_equal(d0113$pool_header$pool_gate, "not_evaluable")
   testthat::expect_true(any(d0113$crosswalk$state == "not_evaluable"))
+  # 0113.00 crosswalk rows 19-4012 and 45-1011 carry "low PLO similarity"
+  testthat::expect_true(grepl("low PLO similarity", d0113$crosswalk$flags[d0113$crosswalk$soc6 == "19-4012"], fixed = TRUE))
+  testthat::expect_true(grepl("low PLO similarity", d0113$crosswalk$flags[d0113$crosswalk$soc6 == "45-1011"], fixed = TRUE))
+
+  # 1305.00 crosswalk state for 25-9045 is no longer no_onet_tasks (25-9042.00 / 25-9043.00 judged)
+  d1305 <- readRDS(file.path(APP_DATA_DIR, "1305_00.rds"))
+  st_259045 <- d1305$crosswalk$state[d1305$crosswalk$soc6 == "25-9045"]
+  testthat::expect_false(identical(st_259045, "no_onet_tasks"))
+  testthat::expect_equal(st_259045, "documented")
+  testthat::expect_equal(d1305$crosswalk$state[d1305$crosswalk$soc6 == "21-1099"], "no_onet_tasks")
+
+  # 0956.50 crosswalk 17-3029 is evaluated through 17-3029.01 and carries the all_other tag
+  d0956 <- readRDS(file.path(APP_DATA_DIR, "0956_50.rds"))
+  cw_173029 <- d0956$crosswalk[d0956$crosswalk$soc6 == "17-3029", , drop = FALSE]
+  testthat::expect_equal(cw_173029$best_onetsoc_code, "17-3029.01")
+  testthat::expect_equal(cw_173029$all_other, "Y")
+  testthat::expect_true(grepl("All Other — LMA data only at 6-digit level", cw_173029$flags, fixed = TRUE))
 })
 
 testthat::test_that("evidence rows equal judged task count and positive quotes match cited full PLOs", {

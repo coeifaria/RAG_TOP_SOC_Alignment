@@ -164,7 +164,8 @@ class TestRunTopPipeline(unittest.TestCase):
 
     def test_07_crosswalk_panel_no_onet_tasks_and_estimator(self):
         m88 = run94.get_m88()
-        # 1) 1305.00 crosswalk has 21-1099 and 25-9045 with no_onet_tasks, and 29-1129 mapped to <=6 detailed codes
+        # 1) 1305.00 crosswalk now maps 25-9045 -> 25-9042, 25-9043, 25-9049 (with 25-9042.00 & 25-9043.00 eligible),
+        # while only 21-1099 remains no_onet_tasks
         cw_socs, _ = m88.load_crosswalk_soc6("1305.00")
         rk = m88.rd_csv(ROOT / "outputs" / "run_top_1305_00_v2" / "candidate_soc_rankings.csv")
         for r in rk:
@@ -175,14 +176,17 @@ class TestRunTopPipeline(unittest.TestCase):
             r["task_best_im_nohub"] = float(r["task_best_im_nohub"])
             r["rrf_score"] = float(r["rrf_score"])
         sel, no_tasks = m88.map_crosswalk_to_onet_panel(cw_socs, rk, max_per_soc6=6)
-        self.assertEqual({x["soc6"] for x in no_tasks}, {"21-1099", "25-9045"})
+        self.assertEqual({x["soc6"] for x in no_tasks}, {"21-1099"})
+        self.assertIn("25-9042.00", sel)
+        self.assertIn("25-9043.00", sel)
         self.assertTrue(all(x["coverage"] == "no_onet_tasks" for x in no_tasks))
         # Cap at 6 per soc6 on synthetic rankings with 8 detailed codes
+        synth_map = {"99-9999": [f"99-9999.0{i}" for i in range(8)]}
         synth_rk = [
             {"onetsoc_code": f"99-9999.0{i}", "soc6": "99-9999", "rank_task_best_im": 100 - i}
             for i in range(8)
         ]
-        sel_cap, no_cap = m88.map_crosswalk_to_onet_panel(["99-9999"], synth_rk, max_per_soc6=6)
+        sel_cap, no_cap = m88.map_crosswalk_to_onet_panel(["99-9999"], synth_rk, max_per_soc6=6, soc2onet_map=synth_map)
         self.assertEqual(len(sel_cap), 6)
         self.assertEqual(no_cap, [])
 
@@ -198,12 +202,26 @@ class TestRunTopPipeline(unittest.TestCase):
         self.assertNotIn("0835_20", est["estimator_inputs"]["completed_slugs"])
         self.assertAlmostEqual(est["total_est_usd"], 0.157704, delta=0.157704 * 0.30)
 
-        # 3) Failed SOCs produce done_with_failures status on 0835.20
+        # 3) Failed SOC salt increment on --force-rerun + done_with_failures behavior
+        tmp_out = self._tmpdir / "retry_test"
+        tmp_out.mkdir(parents=True, exist_ok=True)
+        (tmp_out / "validation_failures.json").write_text(json.dumps([{"soc": "29-1229.06", "errors": ["err"]}]), encoding="utf-8")
+        salts1 = m88.build_retry_salts(tmp_out)
+        self.assertEqual(salts1, {"29-1229.06": "|retry1"})
+        (tmp_out / "pipeline_status.json").write_text(json.dumps({
+            "failed_socs": [{"soc": "29-1229.06", "errors": ["err"]}],
+            "retry_counts_by_soc": {"29-1229.06": 1},
+        }), encoding="utf-8")
+        salts2 = m88.build_retry_salts(tmp_out)
+        self.assertEqual(salts2, {"29-1229.06": "|retry2"})
+        # Successful SOCs get no salt suffix (cache hit)
+        self.assertNotIn("29-9091.00", salts2)
+
+        # 4) Verify 0835.20 after retry1 succeeded for 29-1229.06
         st_0835 = json.loads((ROOT / "outputs" / "run_top_0835_20_v2" / "pipeline_status.json").read_text(encoding="utf-8"))
-        self.assertEqual(st_0835["state"], "done_with_failures")
-        self.assertEqual([f["soc"] for f in st_0835["failed_socs"]], ["29-1229.06"])
-        ne_0835 = m88.rd_csv(ROOT / "outputs" / "run_top_0835_20_v2" / "not_evaluated_socs.csv")
-        self.assertTrue(any(r["onetsoc_code"] == "29-1229.06" and r["coverage"] == "failed" for r in ne_0835))
+        self.assertEqual(st_0835["state"], "done")
+        self.assertEqual(st_0835["retry_counts_by_soc"].get("29-1229.06"), 1)
+        self.assertEqual(st_0835.get("failed_socs"), [])
 
 
 if __name__ == "__main__":
