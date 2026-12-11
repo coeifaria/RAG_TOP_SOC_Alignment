@@ -639,7 +639,8 @@ server <- function(input, output, session) {
         tags$li(tags$code("not_documented"), ": judged with 0 positive tasks on an evaluable PLO pool."),
         tags$li(tags$code("not_evaluable"), ": 0 positive tasks on a thin or knowledge-worded PLO pool (unique PLOs < 20 or knowledge-verb share > 50%)."),
         tags$li(tags$code("no_onet_tasks"), ": no detailed O*NET-SOC code under that 6-digit SOC has eligible Core Tasks in O*NET 31.0."),
-        tags$li(tags$code("failed"), ": all mapped detailed O*NET-SOC codes failed LLM JSON/evidence validation after retries.")
+        tags$li(tags$code("failed"), ": all mapped detailed O*NET-SOC codes failed LLM JSON/evidence validation after retries."),
+        tags$li(tags$code("no_soc_in_crosswalk"), ": placeholder code in the COE crosswalk (55-9999 Military-only or 99-9999 NO MATCH); never mapped or judged.")
       ),
       tags$h5("Display Tag Definitions"),
       tags$ul(

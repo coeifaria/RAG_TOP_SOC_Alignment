@@ -432,15 +432,18 @@ build_all <- function(repo_root = resolve_repo_root(),
       "not_documented" = 3L,
       "not_evaluable" = 4L,
       "no_onet_tasks" = 5L,
-      "failed" = 6L
+      "failed" = 6L,
+      "no_soc_in_crosswalk" = 7L
     )
+    placeholder_socs <- c("55-9999", "99-9999")
 
     cw_rows <- lapply(seq_len(nrow(cw_top_df)), function(i) {
       r_cw <- cw_top_df[i, , drop = FALSE]
       s6 <- r_cw$soc6
-      mapped_o8 <- unique(cw_onet_by_soc[[s6]] %||% character(0))
-      sub_cov <- if (nrow(cov_df) > 0 && length(mapped_o8) > 0) cov_df[cov_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
-      sub_rk <- if (nrow(ranks_df) > 0 && length(mapped_o8) > 0) ranks_df[ranks_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
+      is_placeholder <- s6 %in% placeholder_socs
+      mapped_o8 <- if (is_placeholder) character(0) else unique(cw_onet_by_soc[[s6]] %||% character(0))
+      sub_cov <- if (!is_placeholder && nrow(cov_df) > 0 && length(mapped_o8) > 0) cov_df[cov_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
+      sub_rk <- if (!is_placeholder && nrow(ranks_df) > 0 && length(mapped_o8) > 0) ranks_df[ranks_df$onetsoc_code %in% mapped_o8, , drop = FALSE] else data.frame()
 
       best_rk <- if (nrow(sub_rk) > 0) {
         sub_rk[order(sub_rk$rank_task_best_im, sub_rk$onetsoc_code), , drop = FALSE][1, ]
@@ -448,7 +451,17 @@ build_all <- function(repo_root = resolve_repo_root(),
       best_rk_num <- if (!is.null(best_rk)) as.integer(best_rk$rank_task_best_im) else NA_integer_
       best_rk_code <- if (!is.null(best_rk)) best_rk$onetsoc_code else ""
 
-      if (nrow(sub_cov) > 0) {
+      if (is_placeholder) {
+        best_cov <- NA_real_
+        best_cov_code <- ""
+        pos_val <- NA_integer_
+        dir_val <- NA_integer_
+        sp_val <- NA_integer_
+        jz_val <- NA_integer_
+        best_rk_num <- NA_integer_
+        best_rk_code <- ""
+        st <- "no_soc_in_crosswalk"
+      } else if (nrow(sub_cov) > 0) {
         best_c <- sub_cov[order(-sub_cov$weighted_task_coverage_V1V2, -sub_cov$n_positive, sub_cov$onetsoc_code), , drop = FALSE][1, ]
         best_cov <- as.numeric(best_c$weighted_task_coverage_V1V2)
         best_cov_code <- best_c$onetsoc_code
@@ -482,7 +495,7 @@ build_all <- function(repo_root = resolve_repo_root(),
         }
       }
 
-      is_all_other <- identical(substr(s6, 7, 7), "9")
+      is_all_other <- identical(substr(s6, 7, 7), "9") && !is_placeholder
       is_edu <- startsWith(s6, "25-")
       cw_flags <- character(0)
       if (!is.na(pos_val) && pos_val == 0L && !is.na(best_rk_num) && best_rk_num > low_sim_rank_thr) {

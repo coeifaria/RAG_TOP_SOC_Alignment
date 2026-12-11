@@ -187,8 +187,17 @@ class TestRunTopPipeline(unittest.TestCase):
             for i in range(8)
         ]
         sel_cap, no_cap = m88.map_crosswalk_to_onet_panel(["99-9999"], synth_rk, max_per_soc6=6, soc2onet_map=synth_map)
-        self.assertEqual(len(sel_cap), 6)
+        self.assertEqual(len(sel_cap), 0)
         self.assertEqual(no_cap, [])
+        # Synthetic non-placeholder soc6 with 8 detailed codes is capped at 6
+        synth_map2 = {"88-8888": [f"88-8888.0{i}" for i in range(8)]}
+        synth_rk2 = [
+            {"onetsoc_code": f"88-8888.0{i}", "soc6": "88-8888", "rank_task_best_im": 100 - i}
+            for i in range(8)
+        ]
+        sel_cap2, no_cap2 = m88.map_crosswalk_to_onet_panel(["88-8888", "55-9999", "99-9999"], synth_rk2, max_per_soc6=6, soc2onet_map=synth_map2)
+        self.assertEqual(len(sel_cap2), 6)
+        self.assertEqual(no_cap2, [])
 
         # 2) Estimator test excluding 0835.20 ledger rows: within +-30% of $0.157704
         import openrouter_client as orc

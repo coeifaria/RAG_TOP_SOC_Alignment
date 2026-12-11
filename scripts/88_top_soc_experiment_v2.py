@@ -58,6 +58,7 @@ LEDGER = ROOT / "cache" / "api_usage.jsonl"
 LMA_JSON = ROOT.parent / "LMA_DB" / "output" / "coe_code_alignments.json"
 CROSSWALK_TOP_SOC_CSV = ROOT / "data" / "crosswalk" / "crosswalk_top_soc.csv"
 SOC2018_TO_ONET_CSV = ROOT / "data" / "crosswalk" / "soc2018_to_onet.csv"
+PLACEHOLDER_SOCS = {"55-9999", "99-9999"}
 
 CATALOG_ROOTS = [
     ("PerkinsVDashboard", ROOT.parent / "PerkinsVDashboard" / "out"),
@@ -683,6 +684,9 @@ def map_crosswalk_to_onet_panel(
     selected_codes: list[str] = []
     no_onet_tasks: list[dict] = []
     for s6 in sorted(set(cw_soc6_list)):
+        if s6 in PLACEHOLDER_SOCS:
+            # Placeholders 55-9999 / 99-9999 are never mapped or judged; handled as no_soc_in_crosswalk
+            continue
         mapped_o8 = soc2onet_map.get(s6, [])
         cands = [rank_by_code[o8] for o8 in mapped_o8 if o8 in rank_by_code]
         cands.sort(key=lambda r: (int(r["rank_task_best_im"]), r["onetsoc_code"]))

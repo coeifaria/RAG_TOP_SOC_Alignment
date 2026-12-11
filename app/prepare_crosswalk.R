@@ -41,6 +41,33 @@ pipe_join_unique <- function(vals) {
   paste(vals, collapse = " | ")
 }
 
+# Placeholder SOC codes in TOP-CIP-SOC crosswalk (never mapped, never judged; state no_soc_in_crosswalk)
+PLACEHOLDER_SOCS <- c("55-9999", "99-9999")
+
+# Lightcast aggregate -> 2018 SOC component mappings specified by COE analyst (not BLS)
+LIGHTCAST_AGGREGATE_MAP <- list(
+  "13-1028" = list(
+    soc2018_codes = c("13-1021", "13-1022", "13-1023"),
+    source = "Lightcast aggregate code; components specified by COE analyst"
+  ),
+  "13-2028" = list(
+    soc2018_codes = c("13-2022", "13-2023"),
+    source = "Lightcast aggregate code; components specified by COE analyst"
+  ),
+  "29-2018" = list(
+    soc2018_codes = c("29-2011", "29-2012"),
+    source = "Lightcast aggregate code; components specified by COE analyst"
+  ),
+  "31-1128" = list(
+    soc2018_codes = c("31-1121", "31-1122"),
+    source = "Lightcast aggregate code; components specified by COE analyst"
+  ),
+  "39-7018" = list(
+    soc2018_codes = c("39-7011", "39-7012"),
+    source = "Lightcast aggregate code; components specified by COE analyst"
+  )
+)
+
 # Official BLS OEWS / Employment Projections aggregate-to-2018-SOC mappings
 # Verified from:
 #   - BLS OEWS 2019 Hybrid Structure: https://www.bls.gov/oes/oes_2019_hybrid_structure.xlsx
@@ -71,37 +98,6 @@ BLS_AGGREGATE_MAP <- list(
     soc2018_codes = c("53-1042", "53-1043", "53-1044", "53-1049"),
     source_url = "https://www.bls.gov/oes/oes_2019_hybrid_structure.xlsx",
     source_note = "BLS OEWS 2019 Hybrid Structure & EMP NEM Crosswalk: 53-1047 aggregates 2018 SOC 53-1042, 53-1043, 53-1044, and 53-1049"
-  )
-)
-
-UNMAPPED_REASONS <- list(
-  "13-1028" = list(
-    reason = "Legacy pre-2018 OEWS/Lightcast aggregate code; absent from BLS 2018 SOC definitions, OEWS M2018-M2024, OEWS 2019 Hybrid Structure, and BLS EP NEM crosswalk",
-    source_url = "https://www.bls.gov/oes/oes_2019_hybrid_structure.xlsx"
-  ),
-  "13-2028" = list(
-    reason = "Lightcast-specific aggregate code (2010 SOC 13-2021 split into 13-2022 and 13-2023 in 2018 SOC); absent from BLS OEWS/EP crosswalks",
-    source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx"
-  ),
-  "29-2018" = list(
-    reason = "Legacy pre-2018 OEWS/Lightcast aggregate code; absent from BLS 2018 SOC definitions, OEWS M2018-M2024, OEWS 2019 Hybrid Structure, and BLS EP NEM crosswalk",
-    source_url = "https://www.bls.gov/oes/oes_2019_hybrid_structure.xlsx"
-  ),
-  "31-1128" = list(
-    reason = "Lightcast-specific aggregate code combining 31-1121 and 31-1122; absent from BLS 2018 SOC, OEWS M2018-M2024, OEWS 2019 Hybrid Structure, and BLS EP NEM crosswalk",
-    source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx"
-  ),
-  "39-7018" = list(
-    reason = "Lightcast-specific aggregate code combining 39-7011 and 39-7012; absent from BLS 2018 SOC, OEWS M2018-M2024, OEWS 2019 Hybrid Structure, and BLS EP NEM crosswalk",
-    source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx"
-  ),
-  "55-9999" = list(
-    reason = "Military-only placeholder code in TOP-CIP-SOC crosswalk; no O*NET-SOC 2019 or BLS OEWS/EP occupation mapping",
-    source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx"
-  ),
-  "99-9999" = list(
-    reason = "NO MATCH / Unclassified placeholder code in TOP-CIP-SOC crosswalk; no O*NET-SOC 2019 or BLS OEWS/EP occupation mapping",
-    source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx"
   )
 )
 
@@ -232,11 +228,12 @@ prepare_crosswalk <- function(repo_root = resolve_repo_root()) {
     onetsoc_code = onet_base$`O*NET-SOC 2019 Code`,
     onetsoc_title = onet_base$`O*NET-SOC 2019 Title`,
     mapping_type = rep("direct_onet_2019_sheet", nrow(onet_base)),
+    source = rep("O-NET-SOC 2019 Occupation List (TOP-CIP-SOC Crosswalk workbook)", nrow(onet_base)),
     source_url = rep("TOP-CIP-SOC Crosswalk_2025-02.xlsx#O-NET-SOC 2019 Occupation List", nrow(onet_base)),
     stringsAsFactors = FALSE
   )
 
-  # Add official BLS OEWS / EP aggregate mappings into soc2018_to_onet.csv
+  # Add official BLS OEWS / EP aggregate mappings and COE-specified Lightcast aggregate mappings
   agg_rows <- list()
   for (agg_code in names(BLS_AGGREGATE_MAP)) {
     spec <- BLS_AGGREGATE_MAP[[agg_code]]
@@ -244,7 +241,19 @@ prepare_crosswalk <- function(repo_root = resolve_repo_root()) {
     if (nrow(sub_direct) > 0L) {
       sub_direct$crosswalk_soc <- agg_code
       sub_direct$mapping_type <- "bls_aggregate"
+      sub_direct$source <- spec$source_note
       sub_direct$source_url <- spec$source_url
+      agg_rows[[length(agg_rows) + 1L]] <- sub_direct
+    }
+  }
+  for (lc_code in names(LIGHTCAST_AGGREGATE_MAP)) {
+    spec <- LIGHTCAST_AGGREGATE_MAP[[lc_code]]
+    sub_direct <- direct_map_df[direct_map_df$soc2018_code %in% spec$soc2018_codes, , drop = FALSE]
+    if (nrow(sub_direct) > 0L) {
+      sub_direct$crosswalk_soc <- lc_code
+      sub_direct$mapping_type <- "lightcast_aggregate_coe_analyst"
+      sub_direct$source <- spec$source
+      sub_direct$source_url <- ""
       agg_rows[[length(agg_rows) + 1L]] <- sub_direct
     }
   }
@@ -252,22 +261,21 @@ prepare_crosswalk <- function(repo_root = resolve_repo_root()) {
     dplyr::distinct(.data$crosswalk_soc, .data$onetsoc_code, .keep_all = TRUE) %>%
     dplyr::arrange(.data$crosswalk_soc, .data$onetsoc_code)
 
-  # Identify crosswalk soc6 values still unmapped after O-NET-SOC 2019 sheet + BLS aggregate map
+  # Identify any remaining unmapped crosswalk soc6 values (excluding placeholders 55-9999 and 99-9999)
   mapped_socs <- unique(soc2onet_df$crosswalk_soc)
-  unmapped_codes <- sort(setdiff(unique(top_soc_df$soc6), mapped_socs))
+  unmapped_codes <- sort(setdiff(unique(top_soc_df$soc6), c(mapped_socs, PLACEHOLDER_SOCS)))
   tops_by_soc <- split(top_soc_df$top, top_soc_df$soc6)
   title_by_soc <- stats::setNames(soc_attr_df$soc_title, soc_attr_df$soc6)
 
   unmapped_rows <- lapply(unmapped_codes, function(sc) {
-    info <- UNMAPPED_REASONS[[sc]]
     tops_sc <- sort(unique(tops_by_soc[[sc]] %||% character(0)))
     data.frame(
       soc6 = sc,
       soc_title = title_by_soc[[sc]] %||% "",
       n_tops = length(tops_sc),
       example_tops = paste(utils::head(tops_sc, 5), collapse = "; "),
-      reason = if (!is.null(info)) info$reason else "Absent from O-NET-SOC 2019 Occupation List and official BLS OEWS/EP aggregate mappings",
-      source_url = if (!is.null(info)) info$source_url else "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx",
+      reason = "Absent from O-NET-SOC 2019 Occupation List, BLS OEWS/EP aggregate mappings, Lightcast aggregate mappings, and placeholder list",
+      source_url = "https://www.bls.gov/emp/classifications-crosswalks/nem-onet-to-soc-crosswalk.xlsx",
       stringsAsFactors = FALSE
     )
   })
@@ -289,6 +297,11 @@ prepare_crosswalk <- function(repo_root = resolve_repo_root()) {
   readr::write_csv(soc_attr_df, out_soc_attr, na = "")
   readr::write_csv(soc2onet_df, out_soc2onet, na = "")
   readr::write_csv(unmapped_df, out_unmapped, na = "")
+
+  if (nrow(unmapped_df) > 0L) {
+    stop("Unexpected unmapped crosswalk SOC codes remain in unmapped_socs.csv: ",
+         paste(unmapped_df$soc6, collapse = ", "))
+  }
 
   n_distinct_tops <- length(unique(raw_df$`Current TOP Code`))
   n_distinct_top_cip <- nrow(unique(raw_df[, c("Current TOP Code", "2020 CIP Code")]))
@@ -313,9 +326,13 @@ prepare_crosswalk <- function(repo_root = resolve_repo_root()) {
       top_soc_added_by_coe_Y = sum(top_soc_df$added_by_coe == "Y"),
       soc2018_to_onet_rows = nrow(soc2onet_df),
       bls_aggregate_codes_mapped = length(BLS_AGGREGATE_MAP),
+      lightcast_aggregate_codes_mapped = length(LIGHTCAST_AGGREGATE_MAP),
+      placeholder_socs = length(PLACEHOLDER_SOCS),
       unmapped_socs = nrow(unmapped_df)
     ),
     bls_aggregate_mappings = BLS_AGGREGATE_MAP,
+    lightcast_aggregate_mappings = LIGHTCAST_AGGREGATE_MAP,
+    placeholder_socs = PLACEHOLDER_SOCS,
     conflicts_count = length(conflicts_list),
     conflicts = conflicts_list
   )
