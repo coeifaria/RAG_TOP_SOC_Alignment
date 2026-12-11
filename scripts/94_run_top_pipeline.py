@@ -47,6 +47,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import statistics
 import subprocess
 import sys
 import time
@@ -444,8 +445,108 @@ def build_availability(out_rds_dir: Path | None = None) -> list[dict]:
     return rows
 
 
-def estimate_top_cost(top_data: dict, slug: str, outdir: Path, m88, budget: orc.Budget) -> dict:
-    """Zero-API cost estimate across Stages 2-5. Uses cached vectors/panel if present, else estimates cleanly."""
+def compute_observed_cost_rates(exclude_slugs: set[str] | None = None) -> dict:
+    """Compute observed median cost per judged task for Draw 1 (top_*_v2) and Draw 2 (*_rel_draw2)
+    plus observed retry-call rate from cache/api_usage.jsonl over completed runs."""
+    excl = set(exclude_slugs or set())
+    if not LEDGER_PATH.is_file():
+        return {
+            "source": "fallback_empty_ledger",
+            "completed_slugs": [],
+            "excluded_slugs": sorted(excl),
+            "n_draw1_socs": 0,
+            "n_draw2_socs": 0,
+            "draw1_median_per_task_usd": 0.000311,
+            "draw2_median_per_task_usd": 0.000275,
+            "retry_call_rate": 0.20,
+            "n_retries": 0,
+            "n_calls": 0,
+        }
+
+    ledger_rows = []
+    for line in LEDGER_PATH.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            ledger_rows.append(json.loads(line))
+        except Exception:
+            continue
+
+    by_run = collections.defaultdict(list)
+    for r in ledger_rows:
+        by_run[r.get("run", "")].append(r)
+
+    # Identify completed v2 TOP runs on disk
+    outputs_dir = ROOT / "outputs"
+    completed_slugs = []
+    for d in sorted(outputs_dir.glob("run_top_*_v2")):
+        if not d.is_dir():
+            continue
+        sl = d.name[len("run_top_"):-len("_v2")]
+        if sl in excl:
+            continue
+        if (d / "structured_alignment_scores.csv").is_file() and (d / "reliability_v2_summary.csv").is_file():
+            completed_slugs.append(sl)
+
+    d1_rates = []
+    d2_rates = []
+    n_retries = 0
+    n_calls = 0
+
+    for sl in completed_slugs:
+        sc_path = outputs_dir / f"run_top_{sl}_v2" / "structured_alignment_scores.csv"
+        with sc_path.open(encoding="utf-8-sig", newline="") as fh:
+            tasks_by_soc = {r["onetsoc_code"]: int(r["n_tasks"]) for r in csv.DictReader(fh) if int(r.get("n_tasks") or 0) > 0}
+        # Include any failed SOCs from reliability_v2_summary or judged_soc_panel if needed; tasks_by_soc covers judged SOCs
+        for r in by_run.get(f"top_{sl}_v2", []):
+            soc = r.get("soc", "")
+            if soc not in tasks_by_soc:
+                continue
+            n_calls += 1
+            att = int(r.get("attempt") or 0)
+            if att > 0:
+                n_retries += 1
+            if att == 0:
+                d1_rates.append(float(r.get("cost_usd") or 0.0) / tasks_by_soc[soc])
+
+        for r in by_run.get(f"top_{sl}_v2_rel_draw2", []):
+            soc = r.get("soc", "")
+            if soc not in tasks_by_soc:
+                continue
+            n_calls += 1
+            att = int(r.get("attempt") or 0)
+            if att > 0:
+                n_retries += 1
+            if att == 0:
+                d2_rates.append(float(r.get("cost_usd") or 0.0) / tasks_by_soc[soc])
+
+    med1 = statistics.median(d1_rates) if d1_rates else 0.000311
+    med2 = statistics.median(d2_rates) if d2_rates else 0.000275
+    retry_rate = (n_retries / n_calls) if n_calls > 0 else 0.20
+
+    return {
+        "source": "observed_ledger_medians",
+        "completed_slugs": completed_slugs,
+        "excluded_slugs": sorted(excl),
+        "n_draw1_socs": len(d1_rates),
+        "n_draw2_socs": len(d2_rates),
+        "draw1_median_per_task_usd": round(med1, 8),
+        "draw2_median_per_task_usd": round(med2, 8),
+        "retry_call_rate": round(retry_rate, 6),
+        "n_retries": n_retries,
+        "n_calls": n_calls,
+    }
+
+
+def estimate_top_cost(
+    top_data: dict,
+    slug: str,
+    outdir: Path,
+    m88,
+    budget: orc.Budget,
+    exclude_slugs: set[str] | None = None,
+) -> dict:
+    """Zero-API cost estimate across Stages 2-5 using observed ledger medians + retry rate."""
     queries = m88.build_queries(top_data, "raw")
     keys, vecs, _ = m88.load_embedding_cache_ro(m88.EMBEDDING_MODEL)
     key_row = {k: i for i, k in enumerate(keys)}
@@ -467,51 +568,47 @@ def estimate_top_cost(top_data: dict, slug: str, outdir: Path, m88, budget: orc.
     for t in tasks:
         tasks_by_soc[t["soc"]].append(t)
 
-    pid, plos_for_aoc = m88.build_plos_for_aoc_blind(top_data)
     conn = sqlite3.connect(m88.ONET_SQLITE)
     titles = dict(conn.execute("SELECT onetsoc_code, title FROM occupation_data"))
-    descs = dict(conn.execute("SELECT onetsoc_code, description FROM occupation_data"))
     conn.close()
+
+    cw_soc6_list, _ = m88.load_crosswalk_soc6(top_data["top_code"])
 
     if panel_path.is_file():
         panel = m88.rd_csv(panel_path)
         panel_socs = [p["onetsoc_code"] for p in panel]
         panel_exact = True
     elif not missing_q:
-        # All query vectors cached -> compute exact panel in dry-run with zero API!
         Q, D_task, tasks_loaded, _, _ = m88.ensure_query_vectors(queries, top_data["top_code"], outdir, budget, execute=False)
         hub_rows = m88.compute_hub_tasks(tasks_loaded, D_task, 0.90, 5)
         soc_rankings, _, _ = m88.compute_retrieval_rankings(Q, D_task, tasks_loaded, queries, hub_rows, titles)
         lma_bench = m88.load_lma_benchmark(top_data["top_code"])
         controls, _ = m88.resolve_controls(soc_rankings, lma_bench)
-        panel = m88.select_judged_panel_v2(soc_rankings, 8, lma_bench, controls=controls, include_lma_in_panel=True)
+        panel = m88.select_judged_panel_v2(
+            soc_rankings, 8, lma_bench, controls=controls, include_lma_in_panel=True, crosswalk_soc6=cw_soc6_list
+        )
         panel_socs = [p["onetsoc_code"] for p in panel]
         panel_exact = True
     else:
-        # Uncached new TOP in dry-run: estimate across representative panel size (17 SOCs: top8+top8+LMA+controls)
-        panel_socs = sorted(tasks_by_soc.keys())[:17]
+        # Uncached new TOP: include known crosswalk detailed codes + representative 15 retrieval/LMA/control SOCs
+        cw_dets = []
+        for s6 in cw_soc6_list:
+            cands = sorted(s for s in tasks_by_soc if s[:7] == s6)
+            cw_dets.extend(cands[:6])
+        other_socs = [s for s in sorted(tasks_by_soc.keys()) if s not in cw_dets][:15]
+        panel_socs = cw_dets + other_socs
         panel_exact = False
 
-    total_prompt_tok = 0
-    total_tasks = 0
-    for soc in panel_socs:
-        tr = [{"task_id": t["item_id"], "task_text": t["text"], "importance": t["importance"]} for t in tasks_by_soc[soc]]
-        msgs = m88.build_blind_messages(pid, soc, titles[soc], descs[soc], tr, plos_for_aoc)
-        total_prompt_tok += orc._estimate_tokens("\n".join(m["content"] for m in msgs))
-        total_tasks += len(tr)
-
-    if not panel_exact:
-        # Scale task count to mean Core Tasks per SOC (~18 * 17 = 306) so estimate doesn't depend on first 17 SOCs alphabetically
+    if panel_exact:
+        total_tasks = sum(len(tasks_by_soc[s]) for s in panel_socs)
+    else:
         avg_tasks_per_soc = len(tasks) / max(1, len(tasks_by_soc))
-        est_tasks = round(avg_tasks_per_soc * len(panel_socs))
-        avg_tok_per_soc = total_prompt_tok / max(1, len(panel_socs))
-        total_prompt_tok = round(avg_tok_per_soc * len(panel_socs))
-        total_tasks = est_tasks
+        total_tasks = round(avg_tasks_per_soc * len(panel_socs))
 
-    draw1_in = total_prompt_tok / 1e6 * orc.price_for(m88.JUDGE_MODEL, "input")
-    draw1_out = (total_tasks * 220 + len(panel_socs) * 300) / 1e6 * orc.price_for(m88.JUDGE_MODEL, "output")
-    draw1_cost = draw1_in + draw1_out
-    draw2_cost = draw1_cost
+    rates = compute_observed_cost_rates(exclude_slugs=exclude_slugs)
+    mult = 1.0 + rates["retry_call_rate"]
+    draw1_cost = total_tasks * rates["draw1_median_per_task_usd"] * mult
+    draw2_cost = total_tasks * rates["draw2_median_per_task_usd"] * mult
     total_est = emb_cost + draw1_cost + draw2_cost
     return {
         "n_queries_to_embed": len(missing_q),
@@ -522,6 +619,7 @@ def estimate_top_cost(top_data: dict, slug: str, outdir: Path, m88, budget: orc.
         "draw1_est_usd": round(draw1_cost, 6),
         "draw2_est_usd": round(draw2_cost, 6),
         "total_est_usd": round(total_est, 6),
+        "estimator_inputs": rates,
     }
 
 
@@ -549,8 +647,8 @@ def run_pipeline(
         if status_path.is_file():
             try:
                 prev = json.loads(status_path.read_text(encoding="utf-8"))
-                if prev.get("state") == "done" and has_completed_outputs:
-                    logger.log(f"already_complete: TOP {top_code} pipeline_status.json already state='done' (use --force-rerun to rerun)")
+                if prev.get("state") in ("done", "done_with_failures") and has_completed_outputs:
+                    logger.log(f"already_complete: TOP {top_code} pipeline_status.json already state={prev.get('state')!r} (use --force-rerun to rerun)")
                     return 0
             except Exception:
                 pass
@@ -628,6 +726,10 @@ def run_pipeline(
             write_status(status_path, status_obj)
 
     try:
+        if not m88.CROSSWALK_TOP_SOC_CSV.is_file():
+            raise FileNotFoundError(
+                f"Missing crosswalk CSV {m88.CROSSWALK_TOP_SOC_CSV}. Run `Rscript app/prepare_crosswalk.R` first."
+            )
         orc.init_credentials(str(ROOT))
         cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
         budget = orc.Budget(str(LEDGER_PATH), cfg["budget"]["max_run_cost_usd"])
@@ -709,7 +811,12 @@ def run_pipeline(
                 "finished_at": utc_now(),
                 "spend_usd": ledger_spend_for_top(slug),
             })
-            safe_write_status()
+            if not (
+                force_rerun
+                and (outdir / "suggested_socs.csv").is_file()
+                and (outdir / "reliability_v2_summary.csv").is_file()
+            ):
+                write_status(status_path, status_obj)
             return 0
 
         # Pre-check cost cap before ANY paid embedding/judging call
@@ -755,14 +862,16 @@ def run_pipeline(
         m88.wr_csv(outdir / "candidate_soc_rankings.csv", soc_rankings)
 
         controls, control_log = m88.resolve_controls(soc_rankings, lma_bench)
+        cw_soc6_list, _ = m88.load_crosswalk_soc6(top_code)
+        _, no_onet_tasks = m88.map_crosswalk_to_onet_panel(cw_soc6_list, soc_rankings, max_per_soc6=6)
         panel = m88.select_judged_panel_v2(
-            soc_rankings, 8, lma_bench, controls=controls, include_lma_in_panel=True
+            soc_rankings, 8, lma_bench, controls=controls, include_lma_in_panel=True, crosswalk_soc6=cw_soc6_list
         )
         m88.wr_csv(outdir / "judged_soc_panel.csv", panel)
         status_obj["stage_timings_s"]["retrieval"] = round(time.time() - t_s, 3)
         status_obj["spend_usd"] = ledger_spend_for_top(slug)
         write_status(status_path, status_obj)
-        logger.log(f"  retrieval OK: panel={len(panel)} SOCs, controls={controls}")
+        logger.log(f"  retrieval OK: panel={len(panel)} SOCs (cw_soc6={len(cw_soc6_list)}, no_onet_tasks={len(no_onet_tasks)}), controls={controls}")
 
         # ---------------- Stage 3: exact estimate on built panel ----------------
         t_s = time.time()
@@ -788,7 +897,7 @@ def run_pipeline(
         status_obj["stage"] = "judge"
         write_status(status_path, status_obj)
         logger.log(f"Stage 4/7 judge: judging {len(panel)} SOCs (workers={workers}, T=0.0, V1V2)")
-        judgments, scores = m88.run_judging_v2(
+        judgments, scores, d1_failures = m88.run_judging_v2(
             top_data, panel, tasks, controls, outdir, budget, execute=True, workers=workers, hub_lookup=hub_lookup
         )
         manifest = {
@@ -812,6 +921,8 @@ def run_pipeline(
                 "lma_min_cov": 0.10,
                 "lma_min_unique_plos": 20,
                 "lma_max_knowledge_frac": 0.50,
+                "crosswalk_low_sim_rank_threshold": 100,
+                "crosswalk_max_detail_per_soc6": 6,
             },
             "judged_executed": True,
         }
@@ -819,13 +930,13 @@ def run_pipeline(
         status_obj["stage_timings_s"]["judge"] = round(time.time() - t_s, 3)
         status_obj["spend_usd"] = ledger_spend_for_top(slug)
         write_status(status_path, status_obj)
-        logger.log(f"  judge OK: {len(judgments)} rows, spend=${status_obj['spend_usd']:.6f}")
+        logger.log(f"  judge OK: {len(judgments)} rows, d1_failures={len(d1_failures)}, spend=${status_obj['spend_usd']:.6f}")
 
         # ---------------- Stage 5 & 6: draw2 + suggest ----------------
         t_s = time.time()
         status_obj["stage"] = "draw2"
         write_status(status_path, status_obj)
-        logger.log(f"Stage 5/7 draw2 + Stage 6/7 suggest: draw2v2 (T=0.3) and regenerating suggestion tables")
+        logger.log(f"Stage 5/7 draw2 + Stage 6/7 suggest: draw2v2 (T=0.3) and regenerating suggestion/crosswalk tables")
         m88.run_reliability_v2_draw2([slug], execute=True, workers=workers, budget=budget)
         dt56 = round(time.time() - t_s, 3)
         status_obj["stage_timings_s"]["draw2"] = dt56
@@ -841,20 +952,25 @@ def run_pipeline(
         write_status(status_path, status_obj)
         logger.log(f"Stage 7/7 app_data: rebuilding app_data/{slug}.rds and updating index.rds + top_availability.rds")
         rscript = find_rscript()
-        subprocess.run([rscript, str(ROOT / "app" / "build_app_data.R"), "--top", top_code], check=True)
+        rc_app = subprocess.run([rscript, str(ROOT / "app" / "build_app_data.R"), "--top", top_code])
+        if rc_app.returncode != 0:
+            logger.log(f"WARNING: build_app_data.R exited {rc_app.returncode} (continuing so pipeline_status.json updates)")
         build_availability()
         status_obj["stage_timings_s"]["app_data"] = round(time.time() - t_s, 3)
 
+        failed_socs = list(d1_failures)
+        final_state = "done_with_failures" if failed_socs else "done"
         status_obj.update({
             "stage": "app_data",
-            "state": "done",
-            "status": "done",
+            "state": final_state,
+            "status": final_state,
+            "failed_socs": failed_socs,
             "finished_at": utc_now(),
             "spend_usd": ledger_spend_for_top(slug),
-            "last_error": "",
+            "last_error": f"{len(failed_socs)} SOC(s) failed validation" if failed_socs else "",
         })
         write_status(status_path, status_obj)
-        logger.log(f"DONE: TOP {top_code} complete, total spend=${status_obj['spend_usd']:.6f}")
+        logger.log(f"DONE ({final_state}): TOP {top_code} complete, failed_socs={len(failed_socs)}, total spend=${status_obj['spend_usd']:.6f}")
         return 0
 
     except Exception as exc:

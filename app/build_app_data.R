@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 # Pure read-only data build script for the TOP->SOC Suggestion Shiny App.
-# Zero API or LLM calls. Reads existing v2 TOP outputs, O*NET SQLite caches,
-# and held-out LMA JSON, and writes app_data/<slug>.rds + app_data/index.rds.
+# Zero API or LLM calls. Reads existing v2 TOP outputs, COE TOP-CIP-SOC crosswalk,
+# O*NET SQLite caches, and held-out LMA JSON, and writes app_data/<slug>.rds + app_data/index.rds.
 
 suppressPackageStartupMessages({
   library(DBI)
@@ -66,7 +66,6 @@ parse_college_from_lma <- function(rec) {
     return(trimws(as.character(rec$college)))
   }
   fn <- basename(as.character(rec$pdf_url %||% ""))
-  # Common COE filename patterns: 0956.50_Welding-Technology_Madera_Apr_2026.pdf
   m <- stringr::str_match(fn, "^\\d{4}\\.\\d{2}_[^_]+_([A-Za-z-]+)_(?:[A-Za-z]+_?\\d{2,4}|\\d{4})")
   if (!is.na(m[1, 2])) {
     return(gsub("-", " ", m[1, 2]))
@@ -86,7 +85,7 @@ build_flags_vec <- function(rank_suppressed, max_plo_share, n_pos_hub, n_pos,
       f <- c(f, "hub-only positives")
     }
     if (identical(soc6_all_other[i], "Y")) f <- c(f, "All Other")
-    if (!is.na(job_zone[i]) && job_zone[i] >= 4L) f <- c(f, "Job Zone >= 4")
+    if (!is.na(job_zone[i]) && job_zone[i] >= 4L) f <- c(f, "bachelor's+ (Job Zone 4\u20135)")
     if (!is.na(n_pos[i]) && n_pos[i] > 0 && !is.na(stable_pos[i]) && stable_pos[i] < (n_pos[i] / 2)) {
       f <- c(f, "unstable")
     }
@@ -105,9 +104,17 @@ build_all <- function(repo_root = resolve_repo_root(),
                                  winslash = "/", mustWork = FALSE)
   val_py_path <- file.path(repo_root, "scripts", "aoc_validation_v2.py")
 
+  cw_dir <- file.path(repo_root, "data", "crosswalk")
+  cw_top_soc_path <- file.path(cw_dir, "crosswalk_top_soc.csv")
+  cw_soc_attr_path <- file.path(cw_dir, "crosswalk_soc_attributes.csv")
+  cw_manifest_path <- file.path(cw_dir, "crosswalk_manifest.json")
+
   if (!file.exists(onet_db)) stop("Missing ", onet_db)
   if (!file.exists(supp_db)) stop("Missing ", supp_db, " (run scripts/93_build_onet_supplement.py first)")
   if (!file.exists(lma_json_path)) stop("Missing LMA JSON: ", lma_json_path)
+  if (!file.exists(cw_top_soc_path)) stop("Missing crosswalk CSV: ", cw_top_soc_path, " (run Rscript app/prepare_crosswalk.R)")
+  if (!file.exists(cw_soc_attr_path)) stop("Missing crosswalk attributes CSV: ", cw_soc_attr_path)
+  if (!file.exists(cw_manifest_path)) stop("Missing crosswalk manifest: ", cw_manifest_path)
 
   kv_regex <- read_knowledge_regex(val_py_path)
 
@@ -136,16 +143,28 @@ build_all <- function(repo_root = resolve_repo_root(),
 
   lma_raw <- jsonlite::fromJSON(lma_json_path, simplifyVector = FALSE)
 
+  read_str_csv <- function(p) {
+    readr::read_csv(p, col_types = readr::cols(.default = readr::col_character()),
+                    show_col_types = FALSE, progress = FALSE)
+  }
+
+  cw_top_soc_all <- read_str_csv(cw_top_soc_path)
+  cw_soc_attr_all <- read_str_csv(cw_soc_attr_path)
+  cw_manifest <- jsonlite::fromJSON(cw_manifest_path, simplifyVector = TRUE)
+
+  cw_attr_by_soc <- split(cw_soc_attr_all, cw_soc_attr_all$soc6)
+  cw_tops_by_soc <- split(cw_top_soc_all$top, cw_top_soc_all$soc6)
+
   v2_dirs <- sort(Sys.glob(file.path(repo_root, "outputs", "run_top_*_v2")))
-  v2_dirs <- v2_dirs[file.exists(file.path(v2_dirs, "suggested_socs.csv"))]
+  v2_dirs <- v2_dirs[file.exists(file.path(v2_dirs, "judged_soc_summary.csv"))]
   if (!is.null(target_top) && nzchar(target_top)) {
     target_slug <- gsub("\\.", "_", trimws(target_top))
     v2_dirs <- v2_dirs[basename(v2_dirs) == paste0("run_top_", target_slug, "_v2")]
     if (length(v2_dirs) == 0) {
-      stop("Target TOP folder not found or missing suggested_socs.csv: outputs/run_top_", target_slug, "_v2")
+      stop("Target TOP folder not found or missing judged_soc_summary.csv: outputs/run_top_", target_slug, "_v2")
     }
   }
-  if (length(v2_dirs) == 0) stop("No outputs/run_top_*_v2/ folder with suggested_socs.csv found")
+  if (length(v2_dirs) == 0) stop("No outputs/run_top_*_v2/ folder with judged_soc_summary.csv found")
 
   build_ts <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
   index_rows <- list()
@@ -164,7 +183,10 @@ build_all <- function(repo_root = resolve_repo_root(),
     "cache/onet31.sqlite" = sha256_or_na(onet_db),
     "cache/onet31_supplement.sqlite" = sha256_or_na(supp_db),
     "../LMA_DB/output/coe_code_alignments.json" = sha256_or_na(lma_json_path),
-    "scripts/aoc_validation_v2.py" = sha256_or_na(val_py_path)
+    "scripts/aoc_validation_v2.py" = sha256_or_na(val_py_path),
+    "data/crosswalk/crosswalk_top_soc.csv" = sha256_or_na(cw_top_soc_path),
+    "data/crosswalk/crosswalk_soc_attributes.csv" = sha256_or_na(cw_soc_attr_path),
+    "crosswalk_workbook_sha256" = cw_manifest$workbook_sha256 %||% NA_character_
   )
 
   for (d in v2_dirs) {
@@ -172,6 +194,7 @@ build_all <- function(repo_root = resolve_repo_root(),
     v1_dir <- file.path(repo_root, "outputs", paste0("run_top_", slug))
 
     req_files <- c(
+      "judged_soc_summary.csv",
       "suggested_socs.csv",
       "suggested_socs_retrieval_only.csv",
       "structured_alignment_judgments.csv",
@@ -209,13 +232,9 @@ build_all <- function(repo_root = resolve_repo_root(),
     max_kv_frac <- as.numeric(thr$lma_max_knowledge_frac %||% 0.50)
     lma_min_pos <- as.integer(thr$lma_min_pos %||% 2L)
     lma_min_cov <- as.numeric(thr$lma_min_cov %||% 0.10)
+    low_sim_rank_thr <- as.integer(thr$crosswalk_low_sim_rank_threshold %||% 100L)
 
-    read_str_csv <- function(p) {
-      readr::read_csv(p, col_types = readr::cols(.default = readr::col_character()),
-                      show_col_types = FALSE, progress = FALSE)
-    }
-
-    sug_df <- read_str_csv(file.path(d, "suggested_socs.csv"))
+    summary_df <- read_str_csv(file.path(d, "judged_soc_summary.csv"))
     ret_df <- read_str_csv(file.path(d, "suggested_socs_retrieval_only.csv"))
     judg_df <- read_str_csv(file.path(d, "structured_alignment_judgments.csv"))
     rel_df <- read_str_csv(file.path(d, "reliability_v2_task_judgments.csv"))
@@ -228,6 +247,10 @@ build_all <- function(repo_root = resolve_repo_root(),
     cov_df <- if (file.exists(cov_path)) read_str_csv(cov_path) else data.frame()
     ranks_path <- file.path(d, "candidate_soc_rankings.csv")
     ranks_df <- if (file.exists(ranks_path)) read_str_csv(ranks_path) else data.frame()
+    not_eval_path <- file.path(d, "not_evaluated_socs.csv")
+    not_eval_df <- if (file.exists(not_eval_path)) read_str_csv(not_eval_path) else data.frame()
+    pstatus_path <- file.path(d, "pipeline_status.json")
+    pstatus <- if (file.exists(pstatus_path)) jsonlite::fromJSON(pstatus_path, simplifyVector = TRUE) else list()
 
     # Pool header
     n_programs <- nrow(progs_df)
@@ -251,18 +274,19 @@ build_all <- function(repo_root = resolve_repo_root(),
       max_knowledge_frac_threshold = max_kv_frac,
       lma_min_pos_threshold = lma_min_pos,
       lma_min_cov_threshold = lma_min_cov,
+      low_sim_rank_threshold = low_sim_rank_thr,
       pool_gate = pool_gate
     )
 
-    # PLO provenance lookup per objective_id
+    # PLO provenance lookup
     prov_by_pid <- split(prov_df, prov_df$objective_id)
     plo_text_by_pid <- stats::setNames(plos_df$text, plos_df$objective_id)
 
-    # Draw-2 lookup per (onetsoc_code, task_id)
+    # Draw-2 lookup
     rel_key <- paste(rel_df$onetsoc_code, rel_df$task_id, sep = "|")
     rel_v1v2 <- stats::setNames(rel_df$validated_V1V2, rel_key)
 
-    # Build full Evidence table across ALL judged (SOC, task)
+    # Full evidence table across all judged (SOC, task)
     POS_LABELS <- c("direct", "partial")
     n_ev <- nrow(judg_df)
     cited_full_plos <- character(n_ev)
@@ -336,56 +360,7 @@ build_all <- function(repo_root = resolve_repo_root(),
       stringsAsFactors = FALSE
     )
 
-    # Enrich suggestions table
-    if (nrow(sug_df) > 0) {
-      sug_df$weighted_coverage_V1V2 <- as.numeric(sug_df$weighted_coverage_V1V2)
-      sug_df$n_positive <- as.integer(sug_df$n_positive)
-      sug_df$n_direct <- as.integer(sug_df$n_direct)
-      sug_df$n_distinct_programs_supporting <- as.integer(sug_df$n_distinct_programs_supporting)
-      sug_df$max_single_plo_credit_share <- as.numeric(sug_df$max_single_plo_credit_share)
-      sug_df$n_positive_hub_only <- as.integer(sug_df$n_positive_hub_only)
-      sug_df$sk_share <- as.numeric(sug_df$sk_share)
-      sug_df$rank_task_best_im <- as.integer(sug_df$rank_task_best_im)
-      sug_df$rank_rrf <- as.integer(sug_df$rank_rrf)
-      sug_df$rank_mean_plo_max <- as.integer(sug_df$rank_mean_plo_max)
-      sug_df$stable_positives <- suppressWarnings(as.integer(sug_df$stable_positives))
-
-      sug_df$job_zone <- unname(jz_lookup[sug_df$onetsoc_code])
-      if (any(is.na(sug_df$job_zone))) {
-        miss <- sug_df$onetsoc_code[is.na(sug_df$job_zone)]
-        stop("Missing job_zone in cache/onet31_supplement.sqlite for: ", paste(miss, collapse = ", "))
-      }
-      sug_df$n_distinct_colleges_supporting <- vapply(sug_df$onetsoc_code, function(s) {
-        length(pos_colleges_by_soc[[s]] %||% character(0))
-      }, integer(1))
-      sug_df$soc6_all_other <- ifelse(substr(sug_df$soc6, 7, 7) == "9", "Y", "N")
-      sug_df$onet_detail_only <- ifelse(!grepl("\\.00$", sug_df$onetsoc_code), "Y", "N")
-      sug_df$flags <- build_flags_vec(
-        sug_df$rank_suppressed,
-        sug_df$max_single_plo_credit_share,
-        sug_df$n_positive_hub_only,
-        sug_df$n_positive,
-        sug_df$soc6_all_other,
-        sug_df$job_zone,
-        sug_df$stable_positives
-      )
-      sug_df <- sug_df %>% dplyr::arrange(dplyr::desc(.data$weighted_coverage_V1V2), dplyr::desc(.data$n_positive))
-    }
-
-    # Enrich retrieval-only table with Job Zone
-    if (nrow(ret_df) > 0) {
-      ret_df$rank_task_best_im <- as.integer(ret_df$rank_task_best_im)
-      ret_df$rank_rrf <- as.integer(ret_df$rank_rrf)
-      ret_df$rank_mean_plo_max <- as.integer(ret_df$rank_mean_plo_max)
-      ret_df$task_best_im <- as.numeric(ret_df$task_best_im)
-      ret_df$task_best_im_nohub <- as.numeric(ret_df$task_best_im_nohub)
-      ret_df$rrf_score <- as.numeric(ret_df$rrf_score)
-      ret_df$job_zone <- unname(jz_lookup[ret_df$onetsoc_code])
-      ret_df$soc6_all_other <- ifelse(substr(ret_df$soc6, 7, 7) == "9", "Y", "N")
-      ret_df$onet_detail_only <- ifelse(!grepl("\\.00$", ret_df$onetsoc_code), "Y", "N")
-    }
-
-    # Enrich coverage & rankings tables for "Check my SOC list"
+    # Enrich coverage table
     if (nrow(cov_df) > 0) {
       cov_df$weighted_task_coverage_V1V2 <- as.numeric(cov_df$weighted_task_coverage_V1V2)
       cov_df$n_positive <- as.integer(cov_df$n_positive)
@@ -394,9 +369,11 @@ build_all <- function(repo_root = resolve_repo_root(),
       cov_df$n_distinct_colleges_supporting <- as.integer(cov_df$n_distinct_colleges_supporting)
       cov_df$max_single_plo_credit_share <- as.numeric(cov_df$max_single_plo_credit_share)
       cov_df$n_positive_hub_only <- as.integer(cov_df$n_positive_hub_only)
+      cov_df$rank_task_best_im <- as.integer(cov_df$rank_task_best_im)
+      cov_df$rank_rrf <- as.integer(cov_df$rank_rrf)
+      cov_df$rank_mean_plo_max <- as.integer(cov_df$rank_mean_plo_max)
       cov_df$job_zone <- unname(jz_lookup[cov_df$onetsoc_code])
       cov_df$soc6_all_other <- ifelse(substr(cov_df$soc6, 7, 7) == "9", "Y", "N")
-      # Compute stable_positives per SOC from evidence_df
       sp_map <- vapply(cov_df$onetsoc_code, function(s) {
         sub_ev <- evidence_df[evidence_df$onetsoc_code == s &
                                 evidence_df$validated_classification %in% POS_LABELS &
@@ -423,6 +400,207 @@ build_all <- function(repo_root = resolve_repo_root(),
       ranks_df$task_best_im <- as.numeric(ranks_df$task_best_im)
       ranks_df$rrf_score <- as.numeric(ranks_df$rrf_score)
       ranks_df$job_zone <- unname(jz_lookup[ranks_df$onetsoc_code])
+    }
+
+    # ---------------- Build Crosswalk table for this TOP ----------------
+    cw_top_df <- cw_top_soc_all[cw_top_soc_all$top == top_code, , drop = FALSE]
+    cw_soc6_set <- unique(cw_top_df$soc6)
+
+    no_onet_set <- if (nrow(not_eval_df) > 0) {
+      unique(not_eval_df$soc6[not_eval_df$coverage == "no_onet_tasks"])
+    } else character(0)
+    failed_codes <- if (nrow(not_eval_df) > 0) {
+      unique(not_eval_df$onetsoc_code[not_eval_df$coverage == "failed"])
+    } else character(0)
+
+    state_rank_map <- c(
+      "documented" = 1L,
+      "weakly_documented" = 2L,
+      "not_documented" = 3L,
+      "not_evaluable" = 4L,
+      "no_onet_tasks" = 5L,
+      "failed" = 6L
+    )
+
+    cw_rows <- lapply(seq_len(nrow(cw_top_df)), function(i) {
+      r_cw <- cw_top_df[i, , drop = FALSE]
+      s6 <- r_cw$soc6
+      sub_cov <- if (nrow(cov_df) > 0) cov_df[cov_df$soc6 == s6, , drop = FALSE] else data.frame()
+      sub_rk <- if (nrow(ranks_df) > 0) ranks_df[ranks_df$soc6 == s6, , drop = FALSE] else data.frame()
+
+      best_rk <- if (nrow(sub_rk) > 0) {
+        sub_rk[order(sub_rk$rank_task_best_im, sub_rk$onetsoc_code), , drop = FALSE][1, ]
+      } else NULL
+      best_rk_num <- if (!is.null(best_rk)) as.integer(best_rk$rank_task_best_im) else NA_integer_
+      best_rk_code <- if (!is.null(best_rk)) best_rk$onetsoc_code else ""
+
+      if (nrow(sub_cov) > 0) {
+        best_c <- sub_cov[order(-sub_cov$weighted_task_coverage_V1V2, -sub_cov$n_positive, sub_cov$onetsoc_code), , drop = FALSE][1, ]
+        best_cov <- as.numeric(best_c$weighted_task_coverage_V1V2)
+        best_cov_code <- best_c$onetsoc_code
+        pos_val <- as.integer(best_c$n_positive)
+        dir_val <- as.integer(best_c$n_direct)
+        sp_val <- as.integer(best_c$stable_positives)
+        jz_val <- as.integer(best_c$job_zone)
+
+        if (pos_val >= lma_min_pos && best_cov >= lma_min_cov) {
+          st <- "documented"
+        } else if (pos_val >= 1L) {
+          st <- "weakly_documented"
+        } else {
+          st <- if (identical(pool_gate, "not_evaluable")) "not_evaluable" else "not_documented"
+        }
+      } else {
+        best_cov <- NA_real_
+        best_cov_code <- if (nzchar(best_rk_code)) best_rk_code else ""
+        pos_val <- NA_integer_
+        dir_val <- NA_integer_
+        sp_val <- NA_integer_
+        jz_val <- if (nzchar(best_rk_code) && best_rk_code %in% names(jz_lookup)) as.integer(jz_lookup[[best_rk_code]]) else NA_integer_
+
+        if (s6 %in% no_onet_set || nrow(sub_rk) == 0) {
+          st <- "no_onet_tasks"
+        } else if (all(sub_rk$onetsoc_code %in% failed_codes)) {
+          st <- "failed"
+          best_cov_code <- sub_rk$onetsoc_code[1]
+        } else {
+          st <- "failed"
+        }
+      }
+
+      cw_flags <- character(0)
+      if (identical(st, "not_documented") && !is.na(best_rk_num) && best_rk_num > low_sim_rank_thr) {
+        cw_flags <- c(cw_flags, "low PLO similarity")
+      }
+      if (!is.na(jz_val) && jz_val >= 4L) {
+        cw_flags <- c(cw_flags, "bachelor's+ (Job Zone 4\u20135)")
+      }
+      if (identical(substr(s6, 7, 7), "9")) {
+        cw_flags <- c(cw_flags, "All Other")
+      }
+
+      data.frame(
+        soc6 = s6,
+        soc_title = r_cw$soc_title,
+        best_onetsoc_code = best_cov_code,
+        job_zone = jz_val,
+        cips = r_cw$cips,
+        coe_skill_level = r_cw$coe_skill_level,
+        entry_ed_bls = r_cw$entry_ed_bls,
+        added_by_coe = r_cw$added_by_coe,
+        coverage = best_cov,
+        positives = pos_val,
+        direct = dir_val,
+        stable_positives = sp_val,
+        best_retrieval_rank = best_rk_num,
+        best_retrieval_code = best_rk_code,
+        state = st,
+        state_order = state_rank_map[[st]] %||% 99L,
+        flags = paste(cw_flags, collapse = "; "),
+        stringsAsFactors = FALSE
+      )
+    })
+
+    crosswalk_df <- if (length(cw_rows) > 0) {
+      dplyr::bind_rows(cw_rows) %>%
+        dplyr::arrange(.data$state_order, dplyr::desc(ifelse(is.na(.data$coverage), -1, .data$coverage)), .data$soc6)
+    } else {
+      data.frame(
+        soc6 = character(0), soc_title = character(0), best_onetsoc_code = character(0),
+        job_zone = integer(0), cips = character(0), coe_skill_level = character(0),
+        entry_ed_bls = character(0), added_by_coe = character(0), coverage = numeric(0),
+        positives = integer(0), direct = integer(0), stable_positives = integer(0),
+        best_retrieval_rank = integer(0), best_retrieval_code = character(0),
+        state = character(0), state_order = integer(0), flags = character(0),
+        stringsAsFactors = FALSE
+      )
+    }
+
+    # ---------------- Build Suggestions ("Not on the crosswalk") ----------------
+    # Source from judged_soc_summary.csv with n_positive >= 1 whose soc6 is NOT in this TOP's crosswalk
+    if (nrow(summary_df) > 0) {
+      summary_df$weighted_coverage_V1V2 <- as.numeric(summary_df$weighted_coverage_V1V2)
+      summary_df$n_positive <- as.integer(summary_df$n_positive)
+      summary_df$n_direct <- as.integer(summary_df$n_direct)
+      summary_df$n_distinct_programs_supporting <- as.integer(summary_df$n_distinct_programs_supporting)
+      summary_df$max_single_plo_credit_share <- as.numeric(summary_df$max_single_plo_credit_share)
+      summary_df$n_positive_hub_only <- as.integer(summary_df$n_positive_hub_only)
+      summary_df$sk_share <- as.numeric(summary_df$sk_share)
+      summary_df$rank_task_best_im <- as.integer(summary_df$rank_task_best_im)
+      summary_df$rank_rrf <- as.integer(summary_df$rank_rrf)
+      summary_df$rank_mean_plo_max <- as.integer(summary_df$rank_mean_plo_max)
+      summary_df$stable_positives <- suppressWarnings(as.integer(summary_df$stable_positives))
+
+      sug_df <- summary_df[summary_df$n_positive >= 1L & !(summary_df$soc6 %in% cw_soc6_set), , drop = FALSE]
+    } else {
+      sug_df <- summary_df
+    }
+
+    if (nrow(sug_df) > 0) {
+      sug_df$job_zone <- unname(jz_lookup[sug_df$onetsoc_code])
+      if (any(is.na(sug_df$job_zone))) {
+        miss <- sug_df$onetsoc_code[is.na(sug_df$job_zone)]
+        stop("Missing job_zone in cache/onet31_supplement.sqlite for: ", paste(miss, collapse = ", "))
+      }
+      sug_df$n_distinct_colleges_supporting <- vapply(sug_df$onetsoc_code, function(s) {
+        length(pos_colleges_by_soc[[s]] %||% character(0))
+      }, integer(1))
+      sug_df$soc6_all_other <- ifelse(substr(sug_df$soc6, 7, 7) == "9", "Y", "N")
+      sug_df$onet_detail_only <- ifelse(!grepl("\\.00$", sug_df$onetsoc_code), "Y", "N")
+
+      # Enrich from crosswalk_soc_attributes.csv + crosswalk_elsewhere
+      n_s <- nrow(sug_df)
+      entry_ed <- rep(NA_character_, n_s)
+      skill_lvl <- rep(NA_character_, n_s)
+      attr_src <- rep(NA_character_, n_s)
+      cw_else <- rep("", n_s)
+
+      for (i in seq_len(n_s)) {
+        s6 <- sug_df$soc6[i]
+        attr_row <- cw_attr_by_soc[[s6]]
+        if (!is.null(attr_row) && nrow(attr_row) > 0) {
+          entry_ed[i] <- attr_row$entry_ed_bls[1]
+          skill_lvl[i] <- attr_row$coe_skill_level[1]
+          attr_src[i] <- "crosswalk (other TOP)"
+        }
+        other_tops <- sort(unique(setdiff(cw_tops_by_soc[[s6]] %||% character(0), top_code)))
+        if (length(other_tops) > 0) {
+          shown <- utils::head(other_tops, 5)
+          cw_else[i] <- if (length(other_tops) > 5) {
+            sprintf("%s (+%d more; total %d)", paste(shown, collapse = ", "), length(other_tops) - 5L, length(other_tops))
+          } else {
+            sprintf("%s (total %d)", paste(shown, collapse = ", "), length(other_tops))
+          }
+        }
+      }
+
+      sug_df$entry_ed_bls <- entry_ed
+      sug_df$coe_skill_level <- skill_lvl
+      sug_df$attribute_source <- attr_src
+      sug_df$crosswalk_elsewhere <- cw_else
+      sug_df$flags <- build_flags_vec(
+        sug_df$rank_suppressed,
+        sug_df$max_single_plo_credit_share,
+        sug_df$n_positive_hub_only,
+        sug_df$n_positive,
+        sug_df$soc6_all_other,
+        sug_df$job_zone,
+        sug_df$stable_positives
+      )
+      sug_df <- sug_df %>% dplyr::arrange(dplyr::desc(.data$weighted_coverage_V1V2), dplyr::desc(.data$n_positive))
+    }
+
+    # Enrich retrieval-only table with Job Zone
+    if (nrow(ret_df) > 0) {
+      ret_df$rank_task_best_im <- as.integer(ret_df$rank_task_best_im)
+      ret_df$rank_rrf <- as.integer(ret_df$rank_rrf)
+      ret_df$rank_mean_plo_max <- as.integer(ret_df$rank_mean_plo_max)
+      ret_df$task_best_im <- as.numeric(ret_df$task_best_im)
+      ret_df$task_best_im_nohub <- as.numeric(ret_df$task_best_im_nohub)
+      ret_df$rrf_score <- as.numeric(ret_df$rrf_score)
+      ret_df$job_zone <- unname(jz_lookup[ret_df$onetsoc_code])
+      ret_df$soc6_all_other <- ifelse(substr(ret_df$soc6, 7, 7) == "9", "Y", "N")
+      ret_df$onet_detail_only <- ifelse(!grepl("\\.00$", ret_df$onetsoc_code), "Y", "N")
     }
 
     # Other-regions LMA table using exact 86 is_primary_or_listed logic
@@ -488,8 +666,8 @@ build_all <- function(repo_root = resolve_repo_root(),
       data.frame(soc6 = character(0), n_reports = integer(0), stringsAsFactors = FALSE)
     }
 
-    # Source file sha256s for this TOP
     top_hashes <- list(
+      judged_soc_summary = sha256_or_na(file.path(d, "judged_soc_summary.csv")),
       suggested_socs = sha256_or_na(file.path(d, "suggested_socs.csv")),
       suggested_socs_retrieval_only = sha256_or_na(file.path(d, "suggested_socs_retrieval_only.csv")),
       structured_alignment_judgments = sha256_or_na(file.path(d, "structured_alignment_judgments.csv")),
@@ -507,12 +685,21 @@ build_all <- function(repo_root = resolve_repo_root(),
       top_title = top_title,
       built_at_utc = build_ts,
       pool_header = pool_header,
+      crosswalk = crosswalk_df,
+      crosswalk_meta = list(
+        workbook_file = cw_manifest$workbook_file,
+        revision_date = cw_manifest$revision_date,
+        workbook_sha256 = cw_manifest$workbook_sha256,
+        n_crosswalk_soc6 = nrow(crosswalk_df)
+      ),
       suggestions = sug_df,
       retrieval_only = ret_df,
       evidence = evidence_df,
       coverage = cov_df,
       candidate_rankings = ranks_df,
       panel = panel_df,
+      not_evaluated = not_eval_df,
+      pipeline_status = pstatus,
       lma_audit = lma_audit_df,
       other_regions = other_regions_df,
       other_regions_soc_freq = other_regions_soc_freq,
@@ -527,7 +714,10 @@ build_all <- function(repo_root = resolve_repo_root(),
         prompt_version = as.character(manifest$prompt_version %||% "pca_aoc_v1.0_top_pool_val2"),
         draw_count = 2L,
         job_zone_source = "O*NET 31.0 21_job_zones.sql (cache/onet31_supplement.sqlite)",
-        lma_comparison_file = "lma_soc6_audit.csv"
+        lma_comparison_file = "lma_soc6_audit.csv",
+        crosswalk_file = cw_manifest$workbook_file,
+        crosswalk_revision_date = cw_manifest$revision_date,
+        crosswalk_sha256 = cw_manifest$workbook_sha256
       )
     )
 
@@ -537,7 +727,8 @@ build_all <- function(repo_root = resolve_repo_root(),
       slug = slug,
       top_code = top_code,
       top_title = top_title,
-      label = paste0(top_code, " — ", top_title),
+      label = paste0(top_code, " \u2014 ", top_title),
+      n_crosswalk = nrow(crosswalk_df),
       n_suggestions = nrow(sug_df),
       n_retrieval_only = nrow(ret_df),
       n_evidence_rows = nrow(evidence_df),
@@ -547,12 +738,11 @@ build_all <- function(repo_root = resolve_repo_root(),
     )
 
     cat(sprintf(
-      "Built %s (%s): suggestions=%d | retrieval_only=%d | evidence=%d | lma_audit=%d | other_regions=%d | pool_gate=%s\n",
-      slug, top_code, nrow(sug_df), nrow(ret_df), nrow(evidence_df), nrow(lma_audit_df), nrow(other_regions_df), pool_gate
+      "Built %s (%s): crosswalk=%d | suggestions=%d | retrieval_only=%d | evidence=%d | pool_gate=%s\n",
+      slug, top_code, nrow(crosswalk_df), nrow(sug_df), nrow(ret_df), nrow(evidence_df), pool_gate
     ))
   }
 
-  # Sort index_rows deterministically by slug
   if (length(index_rows) > 0) {
     ord <- order(vapply(index_rows, function(x) x$slug, character(1)))
     index_rows <- index_rows[ord]
@@ -561,6 +751,11 @@ build_all <- function(repo_root = resolve_repo_root(),
   index_obj <- list(
     built_at_utc = build_ts,
     tops = index_rows,
+    crosswalk_meta = list(
+      workbook_file = cw_manifest$workbook_file,
+      revision_date = cw_manifest$revision_date,
+      workbook_sha256 = cw_manifest$workbook_sha256
+    ),
     shared_sha256s = shared_hashes
   )
   saveRDS(index_obj, file.path(out_dir, "index.rds"))

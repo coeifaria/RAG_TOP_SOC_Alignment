@@ -56,6 +56,7 @@ ONET_ITEMS_CSV = ROOT / "outputs" / "onet_items.csv"
 ONET_SQLITE = ROOT / "cache" / "onet31.sqlite"
 LEDGER = ROOT / "cache" / "api_usage.jsonl"
 LMA_JSON = ROOT.parent / "LMA_DB" / "output" / "coe_code_alignments.json"
+CROSSWALK_TOP_SOC_CSV = ROOT / "data" / "crosswalk" / "crosswalk_top_soc.csv"
 
 CATALOG_ROOTS = [
     ("PerkinsVDashboard", ROOT.parent / "PerkinsVDashboard" / "out"),
@@ -630,6 +631,56 @@ def resolve_controls(soc_rankings: list[dict], lma_bench: dict) -> tuple[list[st
     return final_controls, control_log
 
 
+def load_crosswalk_soc6(top_code: str, crosswalk_path: Path | None = None) -> tuple[list[str], dict[str, dict]]:
+    """Read crosswalk_top_soc.csv for top_code. Raises FileNotFoundError if missing."""
+    cw_path = crosswalk_path or CROSSWALK_TOP_SOC_CSV
+    if not cw_path.is_file():
+        raise FileNotFoundError(
+            f"Missing crosswalk file {cw_path}. Run `Rscript app/prepare_crosswalk.R` first."
+        )
+    rows = rd_csv(cw_path)
+    cw_by_soc6: dict[str, dict] = {}
+    for r in rows:
+        if (r.get("top") or "").strip() == top_code:
+            s6 = (r.get("soc6") or "").strip()
+            if s6:
+                cw_by_soc6[s6] = r
+    return sorted(cw_by_soc6.keys()), cw_by_soc6
+
+
+def map_crosswalk_to_onet_panel(
+    cw_soc6_list: list[str],
+    soc_rankings: list[dict],
+    max_per_soc6: int = 6,
+) -> tuple[list[str], list[dict]]:
+    """Map each crosswalk soc6 to detailed O*NET-SOC codes with eligible Core Tasks (max 6 per soc6,
+    chosen by best task_best_im rank then code order). Also returns no_onet_tasks records."""
+    by_soc6: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in soc_rankings:
+        by_soc6[r["soc6"]].append(r)
+
+    selected_codes: list[str] = []
+    no_onet_tasks: list[dict] = []
+    for s6 in sorted(set(cw_soc6_list)):
+        cands = sorted(
+            by_soc6.get(s6, []),
+            key=lambda r: (int(r["rank_task_best_im"]), r["onetsoc_code"]),
+        )
+        if not cands:
+            no_onet_tasks.append({
+                "onetsoc_code": s6,
+                "soc6": s6,
+                "occupation_title": "(crosswalk soc6; no O*NET detailed code with eligible Core Tasks)",
+                "selection_source": "crosswalk",
+                "coverage": "no_onet_tasks",
+                "reason": "no_onet_tasks",
+            })
+            continue
+        for r in cands[:max_per_soc6]:
+            selected_codes.append(r["onetsoc_code"])
+    return selected_codes, no_onet_tasks
+
+
 def select_judged_panel_v2(
     soc_rankings: list[dict],
     top_k_judge: int,
@@ -637,11 +688,17 @@ def select_judged_panel_v2(
     controls: list[str],
     include_lma_in_panel: bool = True,
     extra_socs: list[str] | None = None,
+    crosswalk_soc6: list[str] | None = None,
+    max_cw_per_soc6: int = 6,
 ) -> list[dict]:
-    """Item 3.2 + 4: Union of top-K task_best_im, top-K RRF, controls, and (if enabled) LMA-only."""
+    """Union of retrieval top-K, crosswalk detailed codes (max 6/soc6), LMA SOCs, and controls."""
     tb_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_task_best_im"])[:top_k_judge]]
     rrf_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_rrf"])[:top_k_judge]]
     plo_top = [r["onetsoc_code"] for r in sorted(soc_rankings, key=lambda r: r["rank_mean_plo_max"])[:top_k_judge]]
+
+    cw_socs: list[str] = []
+    if crosswalk_soc6:
+        cw_socs, _ = map_crosswalk_to_onet_panel(crosswalk_soc6, soc_rankings, max_per_soc6=max_cw_per_soc6)
 
     lma_socs: list[str] = []
     if include_lma_in_panel:
@@ -655,7 +712,7 @@ def select_judged_panel_v2(
 
     panel_codes = []
     seen = set()
-    for code in tb_top + rrf_top + lma_socs + extra + controls:
+    for code in tb_top + rrf_top + cw_socs + lma_socs + extra + controls:
         if code not in seen:
             seen.add(code)
             panel_codes.append(code)
@@ -678,11 +735,14 @@ def select_judged_panel_v2(
         if code in plo_top:
             sources.append("retrieval_plo_max")
             reasons.append(f"plo_max_top{top_k_judge}(#{r['rank_mean_plo_max']})")
-        if (code in lma_socs or code in extra) and code not in tb_top and code not in rrf_top:
+        if code in cw_socs and code not in tb_top and code not in rrf_top:
+            sources.append("crosswalk")
+            reasons.append(f"crosswalk(#{r['rank_task_best_im']})")
+        if (code in lma_socs or code in extra) and code not in tb_top and code not in rrf_top and code not in cw_socs:
             sources.append("lma_only")
             reasons.append(f"lma_only(#{r['rank_task_best_im']})")
 
-        # Primary provenance label in required enum {retrieval_plo_max, retrieval_task_best_im, retrieval_rrf, lma_only, control}
+        # Primary provenance label in {retrieval_plo_max, retrieval_task_best_im, retrieval_rrf, crosswalk, lma_only, control}
         if "control" in sources:
             primary_src = "control"
         elif "retrieval_task_best_im" in sources:
@@ -691,6 +751,8 @@ def select_judged_panel_v2(
             primary_src = "retrieval_rrf"
         elif "retrieval_plo_max" in sources:
             primary_src = "retrieval_plo_max"
+        elif "crosswalk" in sources:
+            primary_src = "crosswalk"
         else:
             primary_src = "lma_only"
 
@@ -983,7 +1045,11 @@ def run_judging_v2(
 
     if failures:
         (outdir / "validation_failures.json").write_text(json.dumps(failures, indent=2), encoding="utf-8")
-    return J, SC
+    else:
+        vf = outdir / "validation_failures.json"
+        if vf.is_file():
+            vf.unlink()
+    return J, SC, failures
 
 
 def build_coverage_and_suggestions(
@@ -1000,8 +1066,11 @@ def build_coverage_and_suggestions(
     lma_min_unique_plos: int = 20,
     lma_max_knowledge_frac: float = 0.50,
     reliability_by_soc: dict[str, dict] | None = None,
+    crosswalk_soc6: list[str] | None = None,
+    no_onet_tasks: list[dict] | None = None,
+    validation_failures: list[dict] | None = None,
 ) -> dict:
-    """Items 3.4, 3.7, 3.8, 3.9, 3.10 deterministic tables."""
+    """Items 3.4, 3.7, 3.8, 3.9, 3.10 deterministic tables + judged_soc_summary.csv."""
     hub_map = {(h["soc"], h["task_id"]): (h["hub_task"] == "Y") for h in hub_rows}
     plo_meta = {u["objective_id"]: u for u in top_data["unique_plos"]}
     pid_to_programs = collections.defaultdict(set)
@@ -1012,9 +1081,14 @@ def build_coverage_and_suggestions(
     by_soc = collections.defaultdict(list)
     for j in judgments:
         by_soc[j["onetsoc_code"]].append(j)
+    fail_err_by_soc = {
+        f["soc"]: "; ".join(f.get("errors") or [])[:300]
+        for f in (validation_failures or [])
+        if f.get("soc")
+    }
 
     evaluated_cov = []
-    not_evaluable_rows = []
+    not_evaluable_rows = list(no_onet_tasks or [])
     matched_evidence = []
 
     # First pass to collect control sk_share values
@@ -1033,13 +1107,14 @@ def build_coverage_and_suggestions(
         soc = p["onetsoc_code"]
         rows = by_soc[soc]
         if not rows:
+            is_failed = soc in fail_err_by_soc
             not_evaluable_rows.append({
                 "onetsoc_code": soc,
                 "soc6": soc[:7],
                 "occupation_title": p["title"],
                 "selection_source": p["selection_source"],
-                "coverage": "not_evaluable",
-                "reason": "no_judgment_rows",
+                "coverage": "failed" if is_failed else "not_evaluable",
+                "reason": f"validation_failed: {fail_err_by_soc[soc]}" if is_failed else "no_judgment_rows",
             })
             continue
 
@@ -1190,18 +1265,15 @@ def build_coverage_and_suggestions(
         })
     wr_csv(outdir / "lma_soc6_audit.csv", lma_6_rows)
 
-    # Item 3.10: suggested_socs.csv & suggested_socs_retrieval_only.csv
+    # Item 3.10: judged_soc_summary.csv, suggested_socs.csv & suggested_socs_retrieval_only.csv
     ev_by_soc = collections.defaultdict(list)
     for e in matched_evidence:
         ev_by_soc[e["onetsoc_code"]].append(e)
 
+    judged_summary = []
     suggested = []
     for r in evaluated_cov:
         if r["is_negative_control"] == "Y":
-            continue
-        if r["soc6"] in cvml_2026_soc6:
-            continue
-        if r["n_positive"] < 1:
             continue
         soc = r["onetsoc_code"]
         top3 = sorted(
@@ -1214,7 +1286,7 @@ def build_coverage_and_suggestions(
             for e in top3
         )
         rel_info = (reliability_by_soc or {}).get(soc, {})
-        suggested.append({
+        base_row = {
             "onetsoc_code": soc,
             "soc6": r["soc6"],
             "title": r["occupation_title"],
@@ -1233,7 +1305,27 @@ def build_coverage_and_suggestions(
             "stable_positives": rel_info.get("stable_positives", ""),
             "source_run": "v2_title_blind",
             "top_3_evidence": top3_str,
+        }
+        judged_summary.append({
+            **base_row,
+            "in_cvml_2026_lma": r["in_cvml_2026_lma"],
         })
+        if r["soc6"] in cvml_2026_soc6:
+            continue
+        if r["n_positive"] < 1:
+            continue
+        suggested.append(base_row)
+
+    judged_summary.sort(key=lambda r: (-r["weighted_coverage_V1V2"], -r["n_positive"], r["onetsoc_code"]))
+    summary_fields = [
+        "onetsoc_code", "soc6", "title", "weighted_coverage_V1V2", "n_positive", "n_direct",
+        "n_distinct_programs_supporting", "max_single_plo_credit_share", "n_positive_hub_only",
+        "sk_share", "rank_task_best_im", "rank_rrf", "rank_mean_plo_max",
+        "selection_source", "rank_suppressed", "stable_positives", "source_run", "top_3_evidence",
+        "in_cvml_2026_lma",
+    ]
+    wr_csv(outdir / "judged_soc_summary.csv", judged_summary, fields=summary_fields)
+
     suggested.sort(key=lambda r: (-r["weighted_coverage_V1V2"], -r["n_positive"], r["onetsoc_code"]))
     sug_fields = [
         "onetsoc_code", "soc6", "title", "weighted_coverage_V1V2", "n_positive", "n_direct",
@@ -1269,6 +1361,7 @@ def build_coverage_and_suggestions(
         "evaluated_cov": evaluated_cov,
         "not_evaluable": not_evaluable_rows,
         "lma_soc6_audit": lma_6_rows,
+        "judged_soc_summary": judged_summary,
         "suggested": suggested,
         "retrieval_only_unjudged": ret_only,
     }
@@ -1805,6 +1898,13 @@ def run_reliability_v2_draw2(
             })
         hub_rows = rd_csv(outdir / "hub_tasks.csv")
         lma_bench = load_lma_benchmark(top_code)
+        cw_soc6_list = []
+        no_onet_tasks = []
+        if CROSSWALK_TOP_SOC_CSV.is_file():
+            cw_soc6_list, _ = load_crosswalk_soc6(top_code)
+            _, no_onet_tasks = map_crosswalk_to_onet_panel(cw_soc6_list, rk, max_per_soc6=6)
+        vf_path = outdir / "validation_failures.json"
+        val_failures = json.loads(vf_path.read_text(encoding="utf-8")) if vf_path.is_file() else []
         build_coverage_and_suggestions(
             plan["td"],
             rk,
@@ -1814,6 +1914,9 @@ def run_reliability_v2_draw2(
             lma_bench,
             outdir,
             reliability_by_soc=rel_by_soc,
+            crosswalk_soc6=cw_soc6_list,
+            no_onet_tasks=no_onet_tasks,
+            validation_failures=val_failures,
         )
         all_summaries[slug] = summary_rows
     return all_summaries
@@ -1899,6 +2002,11 @@ def main() -> int:
 
     controls, control_log = resolve_controls(soc_rankings, lma_bench)
     extra = [x.strip() for x in args.extra_socs.split(",") if x.strip()]
+    cw_soc6_list = []
+    no_onet_tasks = []
+    if CROSSWALK_TOP_SOC_CSV.is_file():
+        cw_soc6_list, _ = load_crosswalk_soc6(args.top)
+        _, no_onet_tasks = map_crosswalk_to_onet_panel(cw_soc6_list, soc_rankings, max_per_soc6=6)
     panel = select_judged_panel_v2(
         soc_rankings,
         args.top_k_judge,
@@ -1906,12 +2014,13 @@ def main() -> int:
         controls=controls,
         include_lma_in_panel=(not args.no_lma_in_panel),
         extra_socs=extra,
+        crosswalk_soc6=cw_soc6_list,
     )
     wr_csv(outdir / "judged_soc_panel.csv", panel)
     print(f"Panel written to {outdir / 'judged_soc_panel.csv'} ({len(panel)} SOCs); controls={controls}")
 
     judge_exec = execute and (not args.embed_only)
-    judgments, scores = run_judging_v2(
+    judgments, scores, val_failures = run_judging_v2(
         top_data,
         panel,
         tasks,
@@ -1944,6 +2053,8 @@ def main() -> int:
             "lma_min_cov": args.lma_min_cov,
             "lma_min_unique_plos": args.lma_min_unique_plos,
             "lma_max_knowledge_frac": args.lma_max_knowledge_frac,
+            "crosswalk_low_sim_rank_threshold": 100,
+            "crosswalk_max_detail_per_soc6": 6,
         },
         "judged_executed": judge_exec,
     }
@@ -1961,6 +2072,9 @@ def main() -> int:
             lma_min_cov=args.lma_min_cov,
             lma_min_unique_plos=args.lma_min_unique_plos,
             lma_max_knowledge_frac=args.lma_max_knowledge_frac,
+            crosswalk_soc6=cw_soc6_list,
+            no_onet_tasks=no_onet_tasks,
+            validation_failures=val_failures,
         )
     (outdir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return 0

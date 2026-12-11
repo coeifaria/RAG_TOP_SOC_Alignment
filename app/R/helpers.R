@@ -34,15 +34,20 @@ check_soc_list_rows <- function(top_data, entered_codes) {
   titles <- top_data$occupation_titles
   jzs <- top_data$job_zones
 
+  cw_df <- top_data$crosswalk
+  cw_soc6_set <- if (!is.null(cw_df) && nrow(cw_df) > 0) unique(cw_df$soc6) else character(0)
+  cw_state_by_soc6 <- if (!is.null(cw_df) && nrow(cw_df) > 0) stats::setNames(cw_df$state, cw_df$soc6) else character(0)
+
   min_pos <- ph$lma_min_pos_threshold %||% 2L
   min_cov <- ph$lma_min_cov_threshold %||% 0.10
   pool_gate <- ph$pool_gate %||% "evaluable"
 
-  judged_codes <- if (!is.null(panel_df) && nrow(panel_df) > 0) panel_df$onetsoc_code else character(0)
-
   out_rows <- lapply(codes, function(code) {
     is_six <- grepl("^\\d{2}-\\d{4}$", code)
-    # Resolve matching 8-digit O*NET codes
+    soc6_val <- substr(code, 1, 7)
+    on_cw <- if (soc6_val %in% cw_soc6_set) "Y" else "N"
+    cw_state_val <- if (on_cw == "Y") unname(cw_state_by_soc6[[soc6_val]]) else ""
+
     matches_cov <- if (!is.null(cov_df) && nrow(cov_df) > 0) {
       if (is_six) cov_df[cov_df$soc6 == code, , drop = FALSE] else cov_df[cov_df$onetsoc_code == code, , drop = FALSE]
     } else {
@@ -50,7 +55,6 @@ check_soc_list_rows <- function(top_data, entered_codes) {
     }
 
     if (nrow(matches_cov) > 0) {
-      # Pick highest coverage detailed code if 6-digit rolled up
       best <- matches_cov[order(-matches_cov$weighted_task_coverage_V1V2, -matches_cov$n_positive), , drop = FALSE][1, ]
       det_code <- best$onetsoc_code
       audit_st <- compute_soc_audit_state(pool_gate, best$n_positive, best$weighted_task_coverage_V1V2, min_pos, min_cov)
@@ -59,6 +63,8 @@ check_soc_list_rows <- function(top_data, entered_codes) {
         resolved_onetsoc = det_code,
         title = best$occupation_title,
         job_zone = as.integer(best$job_zone),
+        on_crosswalk = on_cw,
+        crosswalk_state = cw_state_val,
         status = "judged",
         weighted_coverage_pct = round(best$weighted_task_coverage_V1V2 * 100, 1),
         positives = as.integer(best$n_positive),
@@ -70,7 +76,6 @@ check_soc_list_rows <- function(top_data, entered_codes) {
       ))
     }
 
-    # Not judged -> look up in candidate_rankings
     matches_rk <- if (!is.null(ranks_df) && nrow(ranks_df) > 0) {
       if (is_six) ranks_df[ranks_df$soc6 == code, , drop = FALSE] else ranks_df[ranks_df$onetsoc_code == code, , drop = FALSE]
     } else {
@@ -84,12 +89,14 @@ check_soc_list_rows <- function(top_data, entered_codes) {
         resolved_onetsoc = best_r$onetsoc_code,
         title = best_r$title,
         job_zone = as.integer(best_r$job_zone),
+        on_crosswalk = on_cw,
+        crosswalk_state = cw_state_val,
         status = "not judged",
         weighted_coverage_pct = NA_real_,
         positives = NA_integer_,
         stable_positives = NA_integer_,
         audit_state = if (identical(pool_gate, "not_evaluable")) "not_evaluable" else "not_judged",
-        flags = if (!is.na(best_r$job_zone) && best_r$job_zone >= 4L) "Job Zone >= 4" else "",
+        flags = if (!is.na(best_r$job_zone) && best_r$job_zone >= 4L) "bachelor's+ (Job Zone 4\u20135)" else "",
         retrieval_rank_summary = paste0(
           "tb_im=#", best_r$rank_task_best_im,
           ", tb_im_nohub=#", best_r$rank_task_best_im_nohub,
@@ -100,7 +107,6 @@ check_soc_list_rows <- function(top_data, entered_codes) {
       ))
     }
 
-    # Unknown code
     t_val <- if (code %in% names(titles)) titles[[code]] else "Unknown / not in O*NET 31.0 Core Task set"
     jz_val <- if (code %in% names(jzs)) as.integer(jzs[[code]]) else NA_integer_
     data.frame(
@@ -108,6 +114,8 @@ check_soc_list_rows <- function(top_data, entered_codes) {
       resolved_onetsoc = code,
       title = t_val,
       job_zone = jz_val,
+      on_crosswalk = on_cw,
+      crosswalk_state = cw_state_val,
       status = "not judged",
       weighted_coverage_pct = NA_real_,
       positives = NA_integer_,
@@ -122,7 +130,8 @@ check_soc_list_rows <- function(top_data, entered_codes) {
   checked_df <- if (length(out_rows) > 0) dplyr::bind_rows(out_rows) else {
     data.frame(
       entered_code = character(0), resolved_onetsoc = character(0), title = character(0),
-      job_zone = integer(0), status = character(0), weighted_coverage_pct = numeric(0),
+      job_zone = integer(0), on_crosswalk = character(0), crosswalk_state = character(0),
+      status = character(0), weighted_coverage_pct = numeric(0),
       positives = integer(0), stable_positives = integer(0), audit_state = character(0),
       flags = character(0), retrieval_rank_summary = character(0), stringsAsFactors = FALSE
     )

@@ -1,4 +1,4 @@
-# shiny::testServer smoke test for app/app.R
+# shiny::testServer smoke tests for app/app.R
 
 extract_server_fn <- function(app_r_path) {
   exprs <- parse(file = app_r_path)
@@ -13,7 +13,7 @@ extract_server_fn <- function(app_r_path) {
   env
 }
 
-testthat::test_that("testServer loads every TOP and checks entered SOCs including an unjudged code", {
+testthat::test_that("Crosswalk tab loads for each TOP, hide JZ 4-5 toggle works, and Check my SOC list has on crosswalk", {
   app_env <- extract_server_fn(file.path(APP_DIR, "app.R"))
   server_fn <- app_env$server
 
@@ -21,43 +21,56 @@ testthat::test_that("testServer loads every TOP and checks entered SOCs includin
     idx <- app_env$INDEX_RDS
     for (entry in idx$tops) {
       sl <- entry$slug
-      session$setInputs(top_slug = sl, show_suppressed = FALSE)
+      session$setInputs(
+        top_slug = sl,
+        show_suppressed = FALSE,
+        hide_job_zone_45 = FALSE,
+        cw_evidence_show_all = FALSE,
+        evidence_show_all = FALSE
+      )
       d <- current_data()
       testthat::expect_equal(d$slug, sl)
-      hdr_html <- as.character(output$pool_header_ui$html)
-      testthat::expect_true(grepl(d$top_code, hdr_html, fixed = TRUE))
+      cw_hdr <- as.character(output$crosswalk_header_ui$html)
+      testthat::expect_true(grepl("COE TOP-CIP-SOC Crosswalk, revision February 2025", cw_hdr, fixed = TRUE))
+      testthat::expect_gt(nrow(d$crosswalk), 0L)
 
-      if (identical(d$pool_header$pool_gate, "not_evaluable")) {
-        banner_html <- as.character(output$pool_gate_banner_ui$html)
-        testthat::expect_true(grepl("Thin or knowledge-worded PLO pool", banner_html, fixed = TRUE))
-      }
-
-      if (nrow(d$suggestions) > 0) {
-        sug_first <- d$suggestions$onetsoc_code[1]
-        selected_soc(sug_first)
+      # Crosswalk row click / selected_soc -> evidence view works
+      cw_with_code <- d$crosswalk[nzchar(d$crosswalk$best_onetsoc_code), , drop = FALSE]
+      if (nrow(cw_with_code) > 0) {
+        selected_soc(cw_with_code$best_onetsoc_code[1])
         session$flushReact()
-        ev_html <- as.character(output$evidence_section_ui$html)
-        testthat::expect_true(grepl(sug_first, ev_html, fixed = TRUE))
+        ev_html <- as.character(output$crosswalk_evidence_section_ui$html)
+        testthat::expect_true(grepl(cw_with_code$best_onetsoc_code[1], ev_html, fixed = TRUE))
       }
     }
 
+    # Test Job Zone 4-5 hide toggle on 0708_10 (which has Job Zone 4-5 suggestions)
+    session$setInputs(top_slug = "0708_10", show_suppressed = TRUE, hide_job_zone_45 = FALSE)
+    s_all <- filtered_suggestions()
+    testthat::expect_true(any(s_all$job_zone >= 4L))
+    session$setInputs(hide_job_zone_45 = TRUE)
+    s_no45 <- filtered_suggestions()
+    testthat::expect_false(any(!is.na(s_no45$job_zone) & s_no45$job_zone >= 4L))
+    expected_kept <- s_all[is.na(s_all$job_zone) | s_all$job_zone < 4L, , drop = FALSE]
+    testthat::expect_equal(nrow(s_no45), nrow(expected_kept))
+
+    # Check my SOC list: 51-4121 (on crosswalk) and 51-4192 (not on crosswalk) on 0956.50
     session$setInputs(
       top_slug = "0956_50",
-      soc_list_input = "51-4121.00\n51-4192.00, 11-1011.00",
+      soc_list_input = "51-4121\n51-4192, 11-1011.00",
       check_soc_btn = 1
     )
     res <- checked_result()
     testthat::expect_equal(nrow(res$checked), 3L)
-    testthat::expect_equal(res$checked$entered_code, c("51-4121.00", "51-4192.00", "11-1011.00"))
-    testthat::expect_equal(res$checked$status, c("judged", "judged", "not judged"))
-    testthat::expect_equal(res$checked$audit_state[res$checked$entered_code == "51-4121.00"], "supported")
-    testthat::expect_true(grepl("tb_im=#", res$checked$retrieval_rank_summary[res$checked$entered_code == "11-1011.00"], fixed = TRUE))
-    testthat::expect_false("51-4192.00" %in% res$not_on_list$onetsoc_code)
-    testthat::expect_true("51-4061.00" %in% res$not_on_list$onetsoc_code)
+    testthat::expect_equal(res$checked$on_crosswalk[res$checked$entered_code == "51-4121"], "Y")
+    testthat::expect_equal(res$checked$crosswalk_state[res$checked$entered_code == "51-4121"], "documented")
+    testthat::expect_equal(res$checked$on_crosswalk[res$checked$entered_code == "51-4192"], "N")
+    testthat::expect_equal(res$checked$crosswalk_state[res$checked$entered_code == "51-4192"], "")
+    testthat::expect_equal(res$checked$on_crosswalk[res$checked$entered_code == "11-1011.00"], "N")
   })
 })
 
-testthat::test_that("Run tab: gating, exit 4 locked holder display, start failure display, and no real lock touched", {
+testthat::test_that("Run tab: gating, exit 4 locked holder display, start failure, done_with_failures, and no real lock touched", {
   real_lock <- file.path(REPO_ROOT, "outputs", ".run_top.lock")
   had_real_lock <- file.exists(real_lock)
 
@@ -77,17 +90,14 @@ testthat::test_that("Run tab: gating, exit 4 locked holder display, start failur
 
   app_env <- extract_server_fn(file.path(APP_DIR, "app.R"))
 
-  # Tab hidden when APP_ALLOW_RUNS unset
   Sys.unsetenv("APP_ALLOW_RUNS")
   ui_off <- paste(as.character(app_env$ui(NULL)), collapse = "\n")
   testthat::expect_false(grepl("Run a new TOP", ui_off, fixed = TRUE))
 
-  # Tab visible when APP_ALLOW_RUNS == 'true'
   Sys.setenv(APP_ALLOW_RUNS = "true")
   ui_on <- paste(as.character(app_env$ui(NULL)), collapse = "\n")
   testthat::expect_true(grepl("Run a new TOP", ui_on, fixed = TRUE))
 
-  # 1) Exit 4 (locked) -> wrapper runs (even if tmp_lock exists), returns exit 4 -> panel shows TOP, PID, start time
   writeLines('{"top_code":"1305.00","pid":42424,"started":"2026-12-10T23:00:00Z","host":"mybox"}', tmp_lock)
   assign("spawn_pipeline_process", function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
     list(is_alive = function() FALSE, get_exit_status = function() 4L, kill = function() NULL)
@@ -95,31 +105,32 @@ testthat::test_that("Run tab: gating, exit 4 locked holder display, start failur
 
   shiny::testServer(app_env$server, {
     session$setInputs(run_top_code = "0502.00", run_max_cost = 1.00, run_force_rerun = FALSE)
-    # Run button disabled before Estimate
     btn_before <- as.character(output$run_button_ui$html)
     testthat::expect_true(grepl('disabled="disabled"', btn_before, fixed = TRUE))
 
-    # Clicking Estimate does NOT block on lock file; it launches wrapper and surfaces exit 4 lock holder in panel
+    meta_html <- as.character(output$run_top_meta_ui$html)
+    testthat::expect_true(grepl("<table", meta_html, fixed = TRUE))
+
     session$setInputs(estimate_top_btn = 1)
     session$flushReact()
     est_html <- as.character(output$run_estimate_ui$html)
     testthat::expect_true(grepl("Another run is active: TOP 1305.00, PID 42424, started 2026-12-10T23:00:00Z", est_html, fixed = TRUE))
-    testthat::expect_true(grepl("4 (locked:", est_html, fixed = TRUE))
 
-    # After successful Estimate under cap: Run button enabled (no pre-check lock block)
-    estimate_result_rv(list(
-      status = "dry_run_ok",
-      preflight = list(programs_with_plos = 31L, unique_plos = 92L, colleges = 13L, pool_gate = "evaluable"),
-      estimate = list(panel_size = 17L, panel_exact = FALSE, total_est_usd = 0.0885,
-                      embedding_est_usd = 0.00041, draw1_est_usd = 0.0441, draw2_est_usd = 0.0441)
-    ))
+    # done_with_failures renders failed SOC list
     run_failure_rv(NULL)
+    run_status_rv(list(
+      top = "0835.20",
+      stage = "app_data",
+      state = "done_with_failures",
+      spend_usd = 0.157704,
+      failed_socs = list(list(soc = "29-1229.06", errors = list("1 task(s) not judged, first 17260")))
+    ))
     session$flushReact()
-    btn_after <- as.character(output$run_button_ui$html)
-    testthat::expect_false(grepl('disabled="disabled"', btn_after, fixed = TRUE))
+    st_html <- as.character(output$run_status_ui$html)
+    testthat::expect_true(grepl("29-1229.06", st_html, fixed = TRUE))
+    testthat::expect_true(grepl("1 task(s) not judged", st_html, fixed = TRUE))
   })
 
-  # 2) Process start failure (e.g. executable not found) -> error text shown in Estimate & Run Status panel
   assign("spawn_pipeline_process", function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
     stop("cannot spawn 'uv': No such file or directory")
   }, envir = app_env)

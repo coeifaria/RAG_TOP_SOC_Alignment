@@ -1,5 +1,5 @@
 # Read-only TOP->SOC Suggestion Shiny App
-# Zero API or LLM calls. Reads pre-built RDS files under app_data/ only.
+# Zero API or LLM calls during normal browsing or app-data builds.
 
 suppressPackageStartupMessages({
   library(shiny)
@@ -45,7 +45,7 @@ TOP_AVAILABILITY <- if (file.exists(AVAIL_PATH)) readRDS(AVAIL_PATH) else data.f
 AVAIL_CHOICES <- if (nrow(TOP_AVAILABILITY) > 0) {
   stats::setNames(
     TOP_AVAILABILITY$top_code,
-    sprintf("%s — %s (progs w/ PLOs=%d, uniq PLOs=%d, colleges=%d, run=%s)",
+    sprintf("%s \u2014 %s (progs w/ PLOs=%d, uniq PLOs=%d, colleges=%d, run=%s)",
             TOP_AVAILABILITY$top_code, TOP_AVAILABILITY$top_title,
             TOP_AVAILABILITY$n_programs_with_plos, TOP_AVAILABILITY$n_unique_plos,
             TOP_AVAILABILITY$n_colleges, TOP_AVAILABILITY$already_run)
@@ -98,6 +98,7 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
   nav_args <- list(
     title = "TOP-to-SOC Alignment Suggestions (Read-Only)",
     id = "main_nav",
+    selected = "Crosswalk",
     theme = bs_theme(version = 5, bootswatch = "flatly"),
     header = div(
       class = "container-fluid bg-light border-bottom py-2 px-3 mb-2",
@@ -120,23 +121,39 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
       )
     ),
     nav_panel(
-      title = "Suggestions",
-      value = "Suggestions",
+      title = "Crosswalk",
+      value = "Crosswalk",
+      div(
+        class = "container-fluid py-2",
+        uiOutput("crosswalk_header_ui"),
+        p(class = "text-muted small mb-2", "Click any row in Crosswalk to inspect the O*NET occupation description and task-level evidence below."),
+        DTOutput("crosswalk_table"),
+        hr(),
+        uiOutput("crosswalk_evidence_section_ui")
+      )
+    ),
+    nav_panel(
+      title = "Not on the crosswalk",
+      value = "Not on the crosswalk",
       div(
         class = "container-fluid py-2",
         fluidRow(
           column(
-            width = 6,
-            checkboxInput("show_suppressed", "Show rank_suppressed rows (n_positive < 2)", value = FALSE)
+            width = 7,
+            div(
+              class = "d-flex gap-4 align-items-center",
+              checkboxInput("show_suppressed", "Show rank_suppressed rows (n_positive < 2)", value = FALSE),
+              checkboxInput("hide_job_zone_45", "Hide bachelor's+ (Job Zone 4\u20135)", value = FALSE)
+            )
           ),
           column(
-            width = 6,
+            width = 5,
             class = "text-end",
             downloadButton("dl_suggestions", "Download Suggestions CSV", class = "btn-sm btn-outline-primary me-2"),
             downloadButton("dl_evidence", "Download Evidence CSV", class = "btn-sm btn-outline-secondary")
           )
         ),
-        p(class = "text-muted small mb-2", "Click any row in Suggestions to inspect its O*NET description and task-level evidence below."),
+        p(class = "text-muted small mb-2", "PLO-supported SOCs not on this TOP's COE crosswalk. Click any row to inspect its O*NET description and task-level evidence below."),
         DTOutput("suggestions_table"),
         hr(),
         uiOutput("evidence_section_ui")
@@ -164,7 +181,7 @@ build_ui <- function(allow_runs = app_runs_allowed()) {
             h5("Entered SOCs"),
             DTOutput("checked_socs_table"),
             hr(),
-            h5("Not on your list (Suggested SOCs not entered above)"),
+            h5("Not on your list (Not-on-crosswalk suggested SOCs not entered above)"),
             DTOutput("not_on_list_table")
           )
         )
@@ -253,7 +270,7 @@ server <- function(input, output, session) {
     ph <- d$pool_header
     div(
       class = "small",
-      tags$strong(paste0(ph$top_code, " — ", ph$top_title)),
+      tags$strong(paste0(ph$top_code, " \u2014 ", ph$top_title)),
       HTML(sprintf(
         " | Programs: <b>%d</b> | Colleges: <b>%d</b> | Unique PLOs: <b>%d</b> | Knowledge-verb PLOs: <b>%.1f%%</b> (%d/%d) | Pool gate: <code>%s</code>",
         ph$n_programs, ph$n_colleges, ph$n_unique_plos,
@@ -267,11 +284,65 @@ server <- function(input, output, session) {
     if (identical(d$pool_header$pool_gate, "not_evaluable")) {
       div(
         class = "alert alert-warning py-1 px-2 mt-1 mb-0 small fw-semibold",
-        "Thin or knowledge-worded PLO pool — suggestions rest on very little documented evidence."
+        "Thin or knowledge-worded PLO pool \u2014 suggestions rest on very little documented evidence."
       )
     }
   })
 
+  # ---------------- Crosswalk tab ----------------
+  output$crosswalk_header_ui <- renderUI({
+    d <- current_data()
+    cw_meta <- d$crosswalk_meta %||% list()
+    rev_date <- cw_meta$revision_date %||% "February 2025"
+    div(
+      class = "d-flex justify-content-between align-items-center mb-2",
+      tags$h5(class = "mb-0", sprintf("COE TOP-CIP-SOC Crosswalk, revision %s (%d SOCs)", rev_date, nrow(d$crosswalk)))
+    )
+  })
+
+  output$crosswalk_table <- renderDT({
+    d <- current_data()
+    df <- d$crosswalk
+    if (is.null(df) || nrow(df) == 0) {
+      return(datatable(data.frame(Message = "No crosswalk entries for this TOP code."), options = list(dom = "t"), rownames = FALSE))
+    }
+    disp <- data.frame(
+      `SOC-6` = df$soc6,
+      Title = df$soc_title,
+      CIPs = df$cips,
+      `COE Skill Level` = df$coe_skill_level,
+      `BLS Entry Ed.` = df$entry_ed_bls,
+      `Added by COE` = df$added_by_coe,
+      `Best O*NET Code` = df$best_onetsoc_code,
+      `Job Zone` = df$job_zone,
+      `Max Cov (%)` = ifelse(is.na(df$coverage), NA_real_, round(df$coverage * 100, 1)),
+      Positives = df$positives,
+      `Stable Positives` = df$stable_positives,
+      `Best Retrieval Rank` = ifelse(
+        is.na(df$best_retrieval_rank),
+        "",
+        sprintf("#%d (%s)", df$best_retrieval_rank, df$best_retrieval_code)
+      ),
+      State = df$state,
+      Flags = df$flags,
+      check.names = FALSE,
+      stringsAsFactors = FALSE
+    )
+    datatable(disp, selection = "single", rownames = FALSE, options = list(pageLength = 25, scrollX = TRUE))
+  })
+
+  observeEvent(input$crosswalk_table_rows_selected, {
+    idx <- input$crosswalk_table_rows_selected
+    df <- current_data()$crosswalk
+    if (!is.null(idx) && length(idx) == 1 && idx >= 1 && idx <= nrow(df)) {
+      code <- df$best_onetsoc_code[idx]
+      if (!is.null(code) && nzchar(code)) {
+        selected_soc(code)
+      }
+    }
+  })
+
+  # ---------------- Not on the crosswalk (Suggestions) tab ----------------
   filtered_suggestions <- reactive({
     d <- current_data()
     df <- d$suggestions
@@ -279,24 +350,31 @@ server <- function(input, output, session) {
     if (!isTRUE(input$show_suppressed)) {
       df <- df[df$rank_suppressed != "Y", , drop = FALSE]
     }
+    if (isTRUE(input$hide_job_zone_45)) {
+      df <- df[is.na(df$job_zone) | df$job_zone < 4L, , drop = FALSE]
+    }
     df
   })
 
   output$suggestions_table <- renderDT({
     df <- filtered_suggestions()
     if (is.null(df) || nrow(df) == 0) {
-      return(datatable(data.frame(Message = "No non-suppressed suggested SOCs for this TOP. Toggle 'Show rank_suppressed rows' to view suppressed items."),
+      return(datatable(data.frame(Message = "No matching non-crosswalk SOCs under current filters."),
                        options = list(dom = "t"), rownames = FALSE))
     }
     disp <- data.frame(
       SOC = df$onetsoc_code,
       Title = df$title,
       `Job Zone` = df$job_zone,
+      `BLS Entry Ed.` = ifelse(is.na(df$entry_ed_bls), "", df$entry_ed_bls),
+      `COE Skill Level` = ifelse(is.na(df$coe_skill_level), "", df$coe_skill_level),
       `Weighted Cov (%)` = round(df$weighted_coverage_V1V2 * 100, 1),
       `Positives (Direct)` = sprintf("%d (%d)", df$n_positive, df$n_direct),
       `Stable Positives` = df$stable_positives,
       Colleges = df$n_distinct_colleges_supporting,
       Programs = df$n_distinct_programs_supporting,
+      `On Crosswalk Elsewhere` = ifelse(is.na(df$crosswalk_elsewhere), "", df$crosswalk_elsewhere),
+      `In 2026 LMA` = df$in_cvml_2026_lma,
       Flags = df$flags,
       check.names = FALSE,
       stringsAsFactors = FALSE
@@ -305,7 +383,7 @@ server <- function(input, output, session) {
       disp,
       selection = "single",
       rownames = FALSE,
-      options = list(pageLength = 25, order = list(list(3, "desc")))
+      options = list(pageLength = 25, scrollX = TRUE, order = list(list(5, "desc")))
     )
   })
 
@@ -324,33 +402,52 @@ server <- function(input, output, session) {
     }
   })
 
-  output$evidence_section_ui <- renderUI({
-    soc <- selected_soc()
+  render_evidence_header <- function(soc, table_id, toggle_id) {
     if (is.null(soc) || !nzchar(soc)) {
-      return(div(class = "text-muted", "Select a suggested SOC row (or click View Evidence in 'Check my SOC list') to inspect its task evidence."))
+      return(div(class = "text-muted", "Select a row above (or click View Evidence in 'Check my SOC list') to inspect its task evidence."))
     }
     d <- current_data()
     title <- d$occupation_titles[[soc]] %||% ""
     desc <- d$occupation_descriptions[[soc]] %||% "(No O*NET occupation description available.)"
     jz <- d$job_zones[[soc]] %||% NA
     tagList(
-      h5(paste0("Evidence Detail — ", soc, " (", title, ") | Job Zone: ", ifelse(is.na(jz), "N/A", jz))),
+      h5(paste0("Evidence Detail \u2014 ", soc, " (", title, ") | Job Zone: ", ifelse(is.na(jz), "N/A", jz))),
       div(class = "card card-body bg-light py-2 px-3 mb-2 small", tags$strong("O*NET Occupation Description: "), desc),
-      checkboxInput("evidence_show_all", "Show all judged tasks (including non-positive labels)", value = FALSE),
-      DTOutput("evidence_table")
+      checkboxInput(toggle_id, "Show all judged tasks (including non-positive labels)", value = isTRUE(input$evidence_show_all)),
+      DTOutput(table_id)
     )
+  }
+
+  observeEvent(input$cw_evidence_show_all, {
+    if (!identical(input$cw_evidence_show_all, input$evidence_show_all)) {
+      updateCheckboxInput(session, "evidence_show_all", value = isTRUE(input$cw_evidence_show_all))
+    }
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$evidence_show_all, {
+    if (!identical(input$cw_evidence_show_all, input$evidence_show_all)) {
+      updateCheckboxInput(session, "cw_evidence_show_all", value = isTRUE(input$evidence_show_all))
+    }
+  }, ignoreInit = TRUE)
+
+  output$crosswalk_evidence_section_ui <- renderUI({
+    render_evidence_header(selected_soc(), "cw_evidence_table", "cw_evidence_show_all")
   })
 
-  output$evidence_table <- renderDT({
-    soc <- selected_soc()
+  output$evidence_section_ui <- renderUI({
+    render_evidence_header(selected_soc(), "evidence_table", "evidence_show_all")
+  })
+
+  build_evidence_dt <- function(soc, show_all) {
     req(soc)
     d <- current_data()
     ev <- d$evidence[d$evidence$onetsoc_code == soc, , drop = FALSE]
-    if (!isTRUE(input$evidence_show_all)) {
+    if (!isTRUE(show_all)) {
       ev <- ev[ev$validated_classification %in% c("direct", "partial"), , drop = FALSE]
     }
     if (nrow(ev) == 0) {
-      return(datatable(data.frame(Message = "No matching tasks under current filter."), options = list(dom = "t"), rownames = FALSE))
+      return(datatable(data.frame(Message = "No matching tasks under current filter (or SOC was not judged / failed validation)."),
+                       options = list(dom = "t"), rownames = FALSE))
     }
     disp <- data.frame(
       Task = ev$task_id,
@@ -370,6 +467,14 @@ server <- function(input, output, session) {
       stringsAsFactors = FALSE
     )
     datatable(disp, rownames = FALSE, options = list(pageLength = 25, scrollX = TRUE))
+  }
+
+  output$cw_evidence_table <- renderDT({
+    build_evidence_dt(selected_soc(), input$cw_evidence_show_all)
+  })
+
+  output$evidence_table <- renderDT({
+    build_evidence_dt(selected_soc(), input$evidence_show_all)
   })
 
   checked_result <- eventReactive(list(input$check_soc_btn, input$top_slug), {
@@ -390,6 +495,8 @@ server <- function(input, output, session) {
       `O*NET SOC` = df$resolved_onetsoc,
       Title = df$title,
       `Job Zone` = df$job_zone,
+      `On Crosswalk` = df$on_crosswalk,
+      `Crosswalk State` = df$crosswalk_state,
       Status = df$status,
       `Weighted Cov (%)` = df$weighted_coverage_pct,
       Positives = df$positives,
@@ -399,7 +506,7 @@ server <- function(input, output, session) {
       `Retrieval Ranks` = df$retrieval_rank_summary,
       Evidence = ifelse(
         df$status == "judged",
-        sprintf('<button type="button" class="btn btn-xs btn-outline-primary" onclick="Shiny.setInputValue(\'checked_socs_open\', \'%s\', {priority: \'event\'}); document.querySelector(\'a[data-value=Suggestions]\').click();">View Evidence</button>',
+        sprintf('<button type="button" class="btn btn-xs btn-outline-primary" onclick="Shiny.setInputValue(\'checked_socs_open\', \'%s\', {priority: \'event\'}); document.querySelector(\'a[data-value=Crosswalk]\').click();">View Evidence</button>',
                 df$resolved_onetsoc),
         ""
       ),
@@ -466,6 +573,7 @@ server <- function(input, output, session) {
     d <- current_data()
     man <- d$manifest
     thr <- man$prototype_thresholds
+    cw_meta <- d$crosswalk_meta %||% list()
     hashes <- d$source_sha256s
     hash_items <- lapply(names(hashes), function(nm) {
       tags$li(tags$code(nm), ": ", tags$code(hashes[[nm]]))
@@ -473,7 +581,22 @@ server <- function(input, output, session) {
     tagList(
       div(
         class = "alert alert-secondary",
-        "Coverage measures how much of an occupation's O*NET Core Tasks the pooled catalog program learning outcomes document. Zero means not documented in these outcomes, not that the program is unaligned. Suggestions are for analyst review; alignment decisions are made by COE staff."
+        "Coverage measures how much of an occupation's O*NET Core Tasks the pooled catalog program learning outcomes document. Zero means not documented in these outcomes, not that the program is unaligned. Crosswalk and suggestion views support analyst review; alignment decisions are made by COE staff."
+      ),
+      tags$h5("COE Crosswalk Reference"),
+      tags$ul(
+        tags$li("Workbook File: ", tags$code(cw_meta$workbook_file %||% d$meta$crosswalk_file %||% "")),
+        tags$li("Revision Date: ", tags$code(cw_meta$revision_date %||% d$meta$crosswalk_revision_date %||% "")),
+        tags$li("Workbook SHA-256: ", tags$code(cw_meta$workbook_sha256 %||% d$meta$crosswalk_sha256 %||% ""))
+      ),
+      tags$h5("Crosswalk State Definitions"),
+      tags$ul(
+        tags$li(tags$code("documented"), ": >= 2 positive tasks (V1V2) AND importance-weighted coverage >= 10.0% across >= 1 detailed O*NET code."),
+        tags$li(tags$code("weakly_documented"), ": >= 1 positive task, below the documented thresholds (>= 2 positives and >= 10.0% coverage)."),
+        tags$li(tags$code("not_documented"), ": judged with 0 positive tasks on an evaluable PLO pool."),
+        tags$li(tags$code("not_evaluable"), ": 0 positive tasks on a thin or knowledge-worded PLO pool (unique PLOs < 20 or knowledge-verb share > 50%)."),
+        tags$li(tags$code("no_onet_tasks"), ": no detailed O*NET-SOC code under that 6-digit SOC has eligible Core Tasks in O*NET 31.0."),
+        tags$li(tags$code("failed"), ": all mapped detailed O*NET-SOC codes failed LLM JSON/evidence validation after retries.")
       ),
       tags$h5("Run & Methodology Metadata"),
       tags$ul(
@@ -493,7 +616,7 @@ server <- function(input, output, session) {
   })
 
   output$dl_suggestions <- downloadHandler(
-    filename = function() paste0("suggested_socs_", input$top_slug, ".csv"),
+    filename = function() paste0("not_on_crosswalk_suggestions_", input$top_slug, ".csv"),
     content = function(file) {
       df <- current_data()$suggestions
       write.csv(df, file, row.names = FALSE, na = "")
@@ -513,7 +636,7 @@ server <- function(input, output, session) {
 
   # ---------------- "Run a new TOP" tab logic (gated by APP_ALLOW_RUNS == "true") ----------------
   active_proc <- reactiveVal(NULL)
-  active_proc_mode <- reactiveVal(NULL)  # "estimate" or "run"
+  active_proc_mode <- reactiveVal(NULL)
   active_run_top <- reactiveVal(NULL)
   estimate_result_rv <- reactiveVal(NULL)
   run_status_rv <- reactiveVal(NULL)
@@ -531,18 +654,26 @@ server <- function(input, output, session) {
     run_failure_rv(NULL)
   }, ignoreInit = TRUE)
 
+  # Compact single-row labelled details table
   output$run_top_meta_ui <- renderUI({
     row <- selected_avail_row()
     if (nrow(row) == 0) return(NULL)
     cannot_run <- as.integer(row$n_programs_with_plos[1]) == 0L
     tagList(
-      div(
-        class = "card card-body bg-light py-2 px-3 mb-2 small",
-        HTML(sprintf(
-          "<b>%s — %s</b><br>Active COCI: %d | Programs w/ PLOs: <b>%d</b> | Unique PLOs: <b>%d</b> | Colleges: <b>%d</b> | Pool gate: <code>%s</code> | Already run: <b>%s</b>",
-          row$top_code[1], row$top_title[1], row$n_active_programs[1],
-          row$n_programs_with_plos[1], row$n_unique_plos[1], row$n_colleges[1],
-          row$pool_gate[1], row$already_run[1]
+      tags$div(class = "small fw-semibold mb-1", paste0(row$top_code[1], " \u2014 ", row$top_title[1])),
+      tags$table(
+        class = "table table-sm table-bordered bg-light small mb-2",
+        tags$thead(tags$tr(
+          tags$th("Active COCI"), tags$th("Progs w/ PLOs"), tags$th("Unique PLOs"),
+          tags$th("Colleges"), tags$th("Pool gate"), tags$th("Already run")
+        )),
+        tags$tbody(tags$tr(
+          tags$td(row$n_active_programs[1]),
+          tags$td(tags$strong(row$n_programs_with_plos[1])),
+          tags$td(tags$strong(row$n_unique_plos[1])),
+          tags$td(tags$strong(row$n_colleges[1])),
+          tags$td(tags$code(row$pool_gate[1])),
+          tags$td(tags$strong(row$already_run[1]))
         ))
       ),
       if (cannot_run) {
@@ -664,7 +795,7 @@ server <- function(input, output, session) {
 
     st <- NULL
     if (file.exists(st_path)) {
-      st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = TRUE), error = function(e) NULL)
+      st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = FALSE), error = function(e) NULL)
       if (!is.null(st)) run_status_rv(st)
     }
     lns <- character(0)
@@ -683,12 +814,10 @@ server <- function(input, output, session) {
         run_status_rv(st)
         if (identical(mode, "estimate")) {
           estimate_result_rv(st)
-        } else if (identical(st$state, "done")) {
+        } else if (st$state %in% c("done", "done_with_failures")) {
           reload_app_data(select_slug = slug)
         }
       } else {
-        # Non-zero exit (or missing status): show failure in Estimate & Run Status panel
-        # If pipeline_log.txt didn't get updated on this error, still surface tail if it exists
         if (length(lns) == 0 && file.exists(log_path)) {
           lns <- readLines(log_path, warn = FALSE, encoding = "UTF-8")
           run_log_tail_rv(utils::tail(lns, 20))
@@ -719,7 +848,7 @@ server <- function(input, output, session) {
     est <- estimate_result_rv()
     fail <- run_failure_rv()
     est_box <- if (is.null(est)) {
-      div(class = "text-muted small", "Click 'Estimate' to run dry-run stages 1–3 before starting a paid run.")
+      div(class = "text-muted small", "Click 'Estimate' to run dry-run stages 1\u20133 before starting a paid run.")
     } else {
       pf <- est$preflight %||% list()
       e <- est$estimate %||% list()
@@ -736,7 +865,7 @@ server <- function(input, output, session) {
           ))
         ),
         if (identical(gate, "not_evaluable")) {
-          div(class = "alert alert-warning py-1 px-2 mt-1 small", "Thin or knowledge-worded PLO pool — suggestions rest on very little documented evidence.")
+          div(class = "alert alert-warning py-1 px-2 mt-1 small", "Thin or knowledge-worded PLO pool \u2014 suggestions rest on very little documented evidence.")
         }
       )
     }
@@ -770,6 +899,22 @@ server <- function(input, output, session) {
     slug <- gsub("\\.", "_", tc)
     log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
     fail <- run_failure_rv()
+    failed_list <- st$failed_socs %||% list()
+    failed_ui <- if (identical(st$state, "done_with_failures") && length(failed_list) > 0) {
+      items <- lapply(failed_list, function(fs) {
+        errs <- paste(unlist(fs$errors %||% list()), collapse = "; ")
+        tags$li(tags$code(fs$soc %||% "?"), ": ", errs)
+      })
+      div(
+        class = "alert alert-warning py-2 small",
+        tags$strong("Run completed with failed SOCs (not evaluated):"),
+        tags$ul(class = "mb-1", items),
+        actionLink("open_new_top_suggestions", "Open Crosswalk / Not-on-crosswalk tabs for this TOP",
+                   onclick = "document.querySelector('a[data-value=Crosswalk]').click();")
+      )
+    } else {
+      NULL
+    }
     tagList(
       div(
         class = "small mb-2",
@@ -782,9 +927,11 @@ server <- function(input, output, session) {
         div(
           class = "alert alert-success py-2 small",
           "Run complete! ",
-          actionLink("open_new_top_suggestions", "Open Suggestions for this TOP",
-                     onclick = "document.querySelector('a[data-value=Suggestions]').click();")
+          actionLink("open_new_top_suggestions", "Open Crosswalk for this TOP",
+                     onclick = "document.querySelector('a[data-value=Crosswalk]').click();")
         )
+      } else if (identical(st$state, "done_with_failures") && is.null(fail)) {
+        failed_ui
       } else if (identical(st$state, "failed") && is.null(fail)) {
         div(
           class = "alert alert-danger py-2 small",

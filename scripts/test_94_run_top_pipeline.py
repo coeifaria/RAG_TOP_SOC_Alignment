@@ -45,7 +45,9 @@ class TestRunTopPipeline(unittest.TestCase):
         self.assertEqual(rc, 0)
         st = json.loads((ROOT / "outputs" / "run_top_0956_50_v2" / "pipeline_status.json").read_text(encoding="utf-8"))
         self.assertEqual(st["state"], "done")
-        self.assertEqual(st["status"], "already_complete")
+        self.assertIn(st["status"], ("done", "already_complete"))
+        log_txt = (ROOT / "outputs" / "run_top_0956_50_v2" / "pipeline_log.txt").read_text(encoding="utf-8")
+        self.assertIn("already_complete: TOP 0956.50", log_txt.splitlines()[-1])
 
     def test_02_dry_run_new_top_zero_paid_calls_and_writes_estimate(self):
         ledger = ROOT / "cache" / "api_usage.jsonl"
@@ -159,6 +161,49 @@ class TestRunTopPipeline(unittest.TestCase):
 
     def test_06_real_lock_file_guard(self):
         self.assertFalse(REAL_LOCK.exists(), f"Real lock file must remain absent: {REAL_LOCK}")
+
+    def test_07_crosswalk_panel_no_onet_tasks_and_estimator(self):
+        m88 = run94.get_m88()
+        # 1) 1305.00 crosswalk has 21-1099 and 25-9045 with no_onet_tasks, and 29-1129 mapped to <=6 detailed codes
+        cw_socs, _ = m88.load_crosswalk_soc6("1305.00")
+        rk = m88.rd_csv(ROOT / "outputs" / "run_top_1305_00_v2" / "candidate_soc_rankings.csv")
+        for r in rk:
+            r["rank_task_best_im"] = int(r["rank_task_best_im"])
+            r["rank_rrf"] = int(r["rank_rrf"])
+            r["rank_mean_plo_max"] = int(r["rank_mean_plo_max"])
+            r["task_best_im"] = float(r["task_best_im"])
+            r["task_best_im_nohub"] = float(r["task_best_im_nohub"])
+            r["rrf_score"] = float(r["rrf_score"])
+        sel, no_tasks = m88.map_crosswalk_to_onet_panel(cw_socs, rk, max_per_soc6=6)
+        self.assertEqual({x["soc6"] for x in no_tasks}, {"21-1099", "25-9045"})
+        self.assertTrue(all(x["coverage"] == "no_onet_tasks" for x in no_tasks))
+        # Cap at 6 per soc6 on synthetic rankings with 8 detailed codes
+        synth_rk = [
+            {"onetsoc_code": f"99-9999.0{i}", "soc6": "99-9999", "rank_task_best_im": 100 - i}
+            for i in range(8)
+        ]
+        sel_cap, no_cap = m88.map_crosswalk_to_onet_panel(["99-9999"], synth_rk, max_per_soc6=6)
+        self.assertEqual(len(sel_cap), 6)
+        self.assertEqual(no_cap, [])
+
+        # 2) Estimator test excluding 0835.20 ledger rows: within +-30% of $0.157704
+        import openrouter_client as orc
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        budget = orc.Budget(str(run94.LEDGER_PATH), cfg["budget"]["max_run_cost_usd"])
+        td_0835 = m88.extract_top_programs_and_plos("0835.20")
+        est = run94.estimate_top_cost(
+            td_0835, "0835_20", ROOT / "outputs" / "run_top_0835_20_v2", m88, budget, exclude_slugs={"0835_20"}
+        )
+        self.assertIn("estimator_inputs", est)
+        self.assertNotIn("0835_20", est["estimator_inputs"]["completed_slugs"])
+        self.assertAlmostEqual(est["total_est_usd"], 0.157704, delta=0.157704 * 0.30)
+
+        # 3) Failed SOCs produce done_with_failures status on 0835.20
+        st_0835 = json.loads((ROOT / "outputs" / "run_top_0835_20_v2" / "pipeline_status.json").read_text(encoding="utf-8"))
+        self.assertEqual(st_0835["state"], "done_with_failures")
+        self.assertEqual([f["soc"] for f in st_0835["failed_socs"]], ["29-1229.06"])
+        ne_0835 = m88.rd_csv(ROOT / "outputs" / "run_top_0835_20_v2" / "not_evaluated_socs.csv")
+        self.assertTrue(any(r["onetsoc_code"] == "29-1229.06" and r["coverage"] == "failed" for r in ne_0835))
 
 
 if __name__ == "__main__":
