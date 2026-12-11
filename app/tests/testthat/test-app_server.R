@@ -57,55 +57,78 @@ testthat::test_that("testServer loads every TOP and checks entered SOCs includin
   })
 })
 
-testthat::test_that("Run a new TOP tab is hidden unless APP_ALLOW_RUNS == 'true' and Run button gating works", {
-  app_env <- extract_server_fn(file.path(APP_DIR, "app.R"))
+testthat::test_that("Run tab: gating, exit 4 locked holder display, start failure display, and no real lock touched", {
+  real_lock <- file.path(REPO_ROOT, "outputs", ".run_top.lock")
+  had_real_lock <- file.exists(real_lock)
 
-  old_val <- Sys.getenv("APP_ALLOW_RUNS", unset = NA_character_)
+  tmp_dir <- tempfile("r_lock_test_")
+  dir.create(tmp_dir, recursive = TRUE)
+  tmp_lock <- file.path(tmp_dir, ".run_top.lock")
+
+  old_allow <- Sys.getenv("APP_ALLOW_RUNS", unset = NA_character_)
+  old_lock_env <- Sys.getenv("RUN_TOP_LOCK_PATH", unset = NA_character_)
+  Sys.setenv(RUN_TOP_LOCK_PATH = tmp_lock)
   on.exit({
-    if (is.na(old_val)) Sys.unsetenv("APP_ALLOW_RUNS") else Sys.setenv(APP_ALLOW_RUNS = old_val)
+    if (is.na(old_allow)) Sys.unsetenv("APP_ALLOW_RUNS") else Sys.setenv(APP_ALLOW_RUNS = old_allow)
+    if (is.na(old_lock_env)) Sys.unsetenv("RUN_TOP_LOCK_PATH") else Sys.setenv(RUN_TOP_LOCK_PATH = old_lock_env)
+    unlink(tmp_dir, recursive = TRUE)
+    testthat::expect_equal(file.exists(real_lock), had_real_lock)
   }, add = TRUE)
 
+  app_env <- extract_server_fn(file.path(APP_DIR, "app.R"))
+
+  # Tab hidden when APP_ALLOW_RUNS unset
   Sys.unsetenv("APP_ALLOW_RUNS")
   ui_off <- paste(as.character(app_env$ui(NULL)), collapse = "\n")
   testthat::expect_false(grepl("Run a new TOP", ui_off, fixed = TRUE))
 
+  # Tab visible when APP_ALLOW_RUNS == 'true'
   Sys.setenv(APP_ALLOW_RUNS = "true")
   ui_on <- paste(as.character(app_env$ui(NULL)), collapse = "\n")
   testthat::expect_true(grepl("Run a new TOP", ui_on, fixed = TRUE))
 
-  # Mock spawn_pipeline_process so no real subprocess is launched during testServer
-  mock_spawn <- function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
-    list(is_alive = function() FALSE, kill = function() NULL)
-  }
-  assign("spawn_pipeline_process", mock_spawn, envir = app_env)
+  # 1) Exit 4 (locked) -> wrapper runs (even if tmp_lock exists), returns exit 4 -> panel shows TOP, PID, start time
+  writeLines('{"top_code":"1305.00","pid":42424,"started":"2026-12-10T23:00:00Z","host":"mybox"}', tmp_lock)
+  assign("spawn_pipeline_process", function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
+    list(is_alive = function() FALSE, get_exit_status = function() 4L, kill = function() NULL)
+  }, envir = app_env)
 
   shiny::testServer(app_env$server, {
     session$setInputs(run_top_code = "0502.00", run_max_cost = 1.00, run_force_rerun = FALSE)
-    # Before Estimate: Run button must be disabled
+    # Run button disabled before Estimate
     btn_before <- as.character(output$run_button_ui$html)
-    testthat::expect_true(grepl("disabled", btn_before, fixed = TRUE))
+    testthat::expect_true(grepl('disabled="disabled"', btn_before, fixed = TRUE))
 
-    # After valid Estimate under cap: Run button enabled (unless lock exists)
+    # Clicking Estimate does NOT block on lock file; it launches wrapper and surfaces exit 4 lock holder in panel
+    session$setInputs(estimate_top_btn = 1)
+    session$flushReact()
+    est_html <- as.character(output$run_estimate_ui$html)
+    testthat::expect_true(grepl("Another run is active: TOP 1305.00, PID 42424, started 2026-12-10T23:00:00Z", est_html, fixed = TRUE))
+    testthat::expect_true(grepl("4 (locked:", est_html, fixed = TRUE))
+
+    # After successful Estimate under cap: Run button enabled (no pre-check lock block)
     estimate_result_rv(list(
       status = "dry_run_ok",
       preflight = list(programs_with_plos = 31L, unique_plos = 92L, colleges = 13L, pool_gate = "evaluable"),
       estimate = list(panel_size = 17L, panel_exact = FALSE, total_est_usd = 0.0885,
                       embedding_est_usd = 0.00041, draw1_est_usd = 0.0441, draw2_est_usd = 0.0441)
     ))
+    run_failure_rv(NULL)
     session$flushReact()
     btn_after <- as.character(output$run_button_ui$html)
     testthat::expect_false(grepl('disabled="disabled"', btn_after, fixed = TRUE))
+  })
 
-    # When outputs/.run_top.lock exists: Run button must be disabled
-    lock_p <- file.path(REPO_ROOT, "outputs", ".run_top.lock")
-    existed <- file.exists(lock_p)
-    if (!existed) writeLines('{"top_code":"0502.00","pid":12345}', lock_p)
-    on.exit({ if (!existed && file.exists(lock_p)) unlink(lock_p) }, add = TRUE)
-    # Trigger reactive invalidation via run_max_cost
-    session$setInputs(run_max_cost = 1.01)
+  # 2) Process start failure (e.g. executable not found) -> error text shown in Estimate & Run Status panel
+  assign("spawn_pipeline_process", function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {
+    stop("cannot spawn 'uv': No such file or directory")
+  }, envir = app_env)
+
+  shiny::testServer(app_env$server, {
+    session$setInputs(run_top_code = "0502.00", run_max_cost = 1.00, run_force_rerun = FALSE, estimate_top_btn = 1)
     session$flushReact()
-    btn_locked <- as.character(output$run_button_ui$html)
-    testthat::expect_true(grepl('disabled="disabled"', btn_locked, fixed = TRUE))
+    est_html <- as.character(output$run_estimate_ui$html)
+    testthat::expect_true(grepl("Failed to start pipeline process", est_html, fixed = TRUE))
+    testthat::expect_true(grepl("No such file or directory", est_html, fixed = TRUE))
   })
 })
-

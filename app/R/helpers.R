@@ -146,17 +146,63 @@ app_runs_allowed <- function() {
   identical(tolower(trimws(Sys.getenv("APP_ALLOW_RUNS", unset = ""))), "true")
 }
 
-lock_exists <- function(repo_root) {
-  file.exists(file.path(repo_root, "outputs", ".run_top.lock"))
-}
-
-can_enable_run <- function(avail_row, est_result, max_cost = 1.00, repo_root = ".") {
+can_enable_run <- function(avail_row, est_result, max_cost = 1.00) {
   if (is.null(avail_row) || nrow(avail_row) == 0) return(FALSE)
   if (as.integer(avail_row$n_programs_with_plos[1]) <= 0L) return(FALSE)
-  if (lock_exists(repo_root)) return(FALSE)
   if (is.null(est_result) || !identical(est_result$status, "dry_run_ok")) return(FALSE)
   est_cost <- as.numeric(est_result$estimate$total_est_usd %||% Inf)
   !is.na(est_cost) && est_cost <= max_cost
+}
+
+format_exit_meaning <- function(exit_code) {
+  code <- suppressWarnings(as.integer(exit_code))
+  if (is.na(code)) return("unknown")
+  switch(
+    as.character(code),
+    "0" = "0 (success)",
+    "1" = "1 (unexpected error / stage failure)",
+    "2" = "2 (no_plos: 0 Active COCI programs with PLOs)",
+    "3" = "3 (over_cost_cap: estimate exceeds max-cost)",
+    "4" = "4 (locked: another pipeline run is active)",
+    sprintf("%d (pipeline error)", code)
+  )
+}
+
+parse_lock_holder_message <- function(repo_root, st = NULL, log_lines = character(0)) {
+  if (!is.null(st) && !is.null(st$lock_holder) && is.list(st$lock_holder)) {
+    lh <- st$lock_holder
+    return(sprintf(
+      "Another run is active: TOP %s, PID %s, started %s",
+      lh$top_code %||% "?", lh$pid %||% "?", lh$started %||% "?"
+    ))
+  }
+  lock_path <- Sys.getenv("RUN_TOP_LOCK_PATH", unset = "")
+  if (!nzchar(trimws(lock_path))) {
+    lock_path <- file.path(repo_root, "outputs", ".run_top.lock")
+  }
+  if (file.exists(lock_path)) {
+    info <- tryCatch(jsonlite::fromJSON(lock_path, simplifyVector = TRUE), error = function(e) NULL)
+    if (is.list(info) && !is.null(info$top_code) && !is.null(info$pid)) {
+      return(sprintf(
+        "Another run is active: TOP %s, PID %s, started %s",
+        info$top_code %||% "?", info$pid %||% "?", info$started %||% info$started_at %||% "?"
+      ))
+    }
+  }
+  if (!is.null(st) && !is.null(st$last_error) && nzchar(st$last_error) && grepl("^Another run is active:", st$last_error)) {
+    return(st$last_error)
+  }
+  # Fallback: parse LOCKED log line from pipeline_log.txt
+  locked_lines <- grep("LOCKED: live PID", log_lines, value = TRUE)
+  if (length(locked_lines) > 0) {
+    ln <- utils::tail(locked_lines, 1)
+    m <- regexec("live PID ([0-9]+).*\\(top=([^,]+), started=([^)]+)\\)", ln)
+    parts <- regmatches(ln, m)[[1]]
+    if (length(parts) >= 4) {
+      return(sprintf("Another run is active: TOP %s, PID %s, started %s", parts[3], parts[2], parts[4]))
+    }
+  }
+  "Another run is active (locked)"
 }
 
 build_uv_run_args <- function(repo_root, top_code, dry_run = FALSE, max_cost = 1.00, force_rerun = FALSE) {

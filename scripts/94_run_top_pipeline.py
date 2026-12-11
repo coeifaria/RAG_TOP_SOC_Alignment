@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -59,8 +60,15 @@ sys.path.insert(0, str(SCRIPTS))
 import aoc_validation_v2 as v2  # noqa: E402
 import openrouter_client as orc  # noqa: E402
 
-LOCK_PATH = ROOT / "outputs" / ".run_top.lock"
+DEFAULT_LOCK_PATH = ROOT / "outputs" / ".run_top.lock"
 LEDGER_PATH = ROOT / "cache" / "api_usage.jsonl"
+
+
+def get_lock_path() -> Path:
+    override = os.environ.get("RUN_TOP_LOCK_PATH", "").strip()
+    if override:
+        return Path(override)
+    return DEFAULT_LOCK_PATH
 
 _M88 = None
 
@@ -155,38 +163,168 @@ def write_status(status_path: Path, data: dict) -> None:
     os.replace(tmp, status_path)
 
 
-def acquire_lock(top_code: str, log_fn=None) -> bool:
-    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if LOCK_PATH.is_file():
+def get_process_cmdline(pid: int) -> str | None:
+    """Return process command line for a running PID, or None if unreadable."""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
         try:
-            info = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
-            old_pid = int(info.get("pid", -1))
+            import ctypes
+
+            class UNICODE_STRING(ctypes.Structure):
+                _fields_ = [
+                    ("Length", ctypes.c_ushort),
+                    ("MaximumLength", ctypes.c_ushort),
+                    ("Buffer", ctypes.c_void_p),
+                ]
+
+            ntdll = ctypes.windll.ntdll
+            k32 = ctypes.windll.kernel32
+            PROCESS_QUERY_INFORMATION = 0x0400
+            PROCESS_VM_READ = 0x0010
+            h = k32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, int(pid))
+            if h:
+                try:
+                    pbi = (ctypes.c_void_p * 6)()
+                    ret_len = ctypes.c_ulong()
+                    status = ntdll.NtQueryInformationProcess(h, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), ctypes.byref(ret_len))
+                    if status == 0 and pbi[1]:
+                        peb_addr = pbi[1]
+                        proc_params_ptr = ctypes.c_void_p()
+                        read = ctypes.c_size_t()
+                        if k32.ReadProcessMemory(
+                            h, ctypes.c_void_p(peb_addr + 0x20), ctypes.byref(proc_params_ptr), ctypes.sizeof(proc_params_ptr), ctypes.byref(read)
+                        ) and proc_params_ptr.value:
+                            us = UNICODE_STRING()
+                            if k32.ReadProcessMemory(
+                                h, ctypes.c_void_p(proc_params_ptr.value + 0x70), ctypes.byref(us), ctypes.sizeof(us), ctypes.byref(read)
+                            ) and us.Length > 0 and us.Buffer:
+                                buf = (ctypes.c_wchar * (us.Length // 2))()
+                                if k32.ReadProcessMemory(h, ctypes.c_void_p(us.Buffer), ctypes.byref(buf), us.Length, ctypes.byref(read)):
+                                    return buf.value
+                finally:
+                    k32.CloseHandle(h)
         except Exception:
-            info = {}
-            old_pid = -1
-        if is_pid_alive(old_pid):
+            pass
+        # PowerShell CIM fallback
+        try:
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", f"(Get-CimInstance Win32_Process -Filter \"ProcessId={int(pid)}\").CommandLine"],
+                text=True,
+                timeout=8,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            return out if out else None
+        except Exception:
+            return None
+    else:
+        proc_cmd = Path(f"/proc/{int(pid)}/cmdline")
+        if proc_cmd.is_file():
+            try:
+                raw = proc_cmd.read_bytes()
+                return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+            except Exception:
+                return None
+        try:
+            out = subprocess.check_output(["ps", "-p", str(int(pid)), "-o", "args="], text=True, timeout=5).strip()
+            return out if out else None
+        except Exception:
+            return None
+
+
+def _is_valid_iso_timestamp(val: object) -> bool:
+    if not isinstance(val, str) or not val.strip():
+        return False
+    s = val.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        datetime.fromisoformat(s)
+        return True
+    except Exception:
+        return False
+
+
+def validate_lock_file(lock_path: Path) -> tuple[bool, str, dict]:
+    """Validate an existing lock file.
+
+    Returns (is_live, reason, parsed_info).
+    A lock is live ONLY if all hold:
+      1) valid JSON dict with top_code (non-empty str), pid (int > 0), and started (ISO timestamp)
+      2) PID is running
+      3) process command line contains '94_run_top_pipeline.py'
+    Otherwise returns (False, reason, parsed_info) with reason in
+      {'bad_schema', 'dead_pid', 'pid_not_pipeline'}.
+    """
+    try:
+        raw = lock_path.read_text(encoding="utf-8")
+        info = json.loads(raw)
+    except Exception:
+        return False, "bad_schema", {}
+
+    if not isinstance(info, dict):
+        return False, "bad_schema", {}
+
+    top_code = info.get("top_code")
+    pid_raw = info.get("pid")
+    # Support 'started' (canonical) and reject missing/non-ISO
+    started = info.get("started")
+    if (
+        not isinstance(top_code, str)
+        or not top_code.strip()
+        or isinstance(pid_raw, bool)
+        or not isinstance(pid_raw, int)
+        or pid_raw <= 0
+        or not _is_valid_iso_timestamp(started)
+    ):
+        return False, "bad_schema", info
+
+    if not is_pid_alive(pid_raw):
+        return False, "dead_pid", info
+
+    cmdline = get_process_cmdline(pid_raw)
+    if cmdline is None or "94_run_top_pipeline.py" not in cmdline:
+        return False, "pid_not_pipeline", info
+
+    return True, "live", info
+
+
+def acquire_lock(top_code: str, log_fn=None) -> tuple[bool, dict]:
+    lock_path = get_lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.is_file():
+        is_live, reason, info = validate_lock_file(lock_path)
+        if is_live:
             if log_fn:
-                log_fn(f"LOCKED: live PID {old_pid} holds {LOCK_PATH} (top={info.get('top_code')}, started={info.get('started_at')})")
-            return False
+                log_fn(
+                    f"LOCKED: live PID {info.get('pid')} holds {lock_path} "
+                    f"(top={info.get('top_code')}, started={info.get('started')})"
+                )
+            return False, info
         if log_fn:
-            log_fn(f"Cleared stale lock {LOCK_PATH} (dead PID {old_pid}, previous top={info.get('top_code')})")
-        LOCK_PATH.unlink(missing_ok=True)
+            log_fn(
+                f"Cleared stale lock {lock_path} (reason={reason}, "
+                f"pid={info.get('pid')}, previous top={info.get('top_code')})"
+            )
+        lock_path.unlink(missing_ok=True)
 
     payload = {
         "top_code": top_code,
         "pid": os.getpid(),
-        "started_at": utc_now(),
+        "started": utc_now(),
+        "host": socket.gethostname(),
     }
-    LOCK_PATH.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return True
+    lock_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return True, payload
 
 
 def release_lock() -> None:
+    lock_path = get_lock_path()
     try:
-        if LOCK_PATH.is_file():
-            info = json.loads(LOCK_PATH.read_text(encoding="utf-8"))
-            if int(info.get("pid", -1)) == os.getpid():
-                LOCK_PATH.unlink(missing_ok=True)
+        if lock_path.is_file():
+            info = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(info, dict) and info.get("pid") == os.getpid():
+                lock_path.unlink(missing_ok=True)
     except Exception:
         pass
 
@@ -443,9 +581,15 @@ def run_pipeline(
             logger.log(f"already_complete: TOP {top_code} outputs already complete on disk (use --force-rerun to rerun)")
             return 0
 
-    if not acquire_lock(top_code, logger.log):
-        # Do NOT clobber status_path of a live run if same TOP; write locked status if empty
-        if not status_path.is_file():
+    acquired, lock_info = acquire_lock(top_code, logger.log)
+    if not acquired:
+        # Record locked info in status_path only when not overwriting a running same-TOP status;
+        # always write a deterministic lock_holder summary or locked status if different/absent
+        lock_msg = (
+            f"Another run is active: TOP {lock_info.get('top_code', '?')}, "
+            f"PID {lock_info.get('pid', '?')}, started {lock_info.get('started', '?')}"
+        )
+        if not status_path.is_file() or lock_info.get("top_code") != top_code:
             write_status(status_path, {
                 "top": top_code,
                 "slug": slug,
@@ -455,7 +599,8 @@ def run_pipeline(
                 "started_at": utc_now(),
                 "finished_at": utc_now(),
                 "spend_usd": ledger_spend_for_top(slug),
-                "last_error": f"locked by live PID in {LOCK_PATH}",
+                "last_error": lock_msg,
+                "lock_holder": lock_info,
             })
         return 4
 

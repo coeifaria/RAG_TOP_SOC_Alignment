@@ -43,7 +43,7 @@ uv run --with numpy --with requests --with pandas python scripts/94_run_top_pipe
   - `2`: `no_plos` — TOP has 0 Active COCI programs with PLOs across the 4 catalog roots.
   - `3`: `over_cost_cap` — dry-run/pre-run estimate exceeds `--max-cost` (no paid calls made).
   - `4`: `locked` — another live PID holds `outputs/.run_top.lock`.
-- **Lock behavior:** Acquires `outputs/.run_top.lock` (`top_code`, `pid`, `started_at`). If the lock PID is alive, exits `4`; if the PID is dead, clears the stale lock with a log entry and proceeds.
+- **Lock behavior:** Acquires `outputs/.run_top.lock` (or `RUN_TOP_LOCK_PATH` if set), writing `top_code`, `pid`, `started`, and `host`. A lock is considered live only if it is valid JSON with `top_code`/`pid`/`started`, the PID is running, and its command line contains `94_run_top_pipeline.py`; otherwise (`bad_schema`, `dead_pid`, `pid_not_pipeline`) it is cleared with a log entry and the run proceeds. Live locks return exit code `4`.
 
 ## 4. Launch the App
 

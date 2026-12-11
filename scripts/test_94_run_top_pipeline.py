@@ -5,8 +5,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,8 +20,26 @@ spec = importlib.util.spec_from_file_location("run94", SCRIPTS / "94_run_top_pip
 run94 = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(run94)
 
+REAL_LOCK = ROOT / "outputs" / ".run_top.lock"
+
 
 class TestRunTopPipeline(unittest.TestCase):
+    def setUp(self):
+        self._real_lock_before = REAL_LOCK.read_bytes() if REAL_LOCK.is_file() else None
+        self._tmpdir = Path(tempfile.mkdtemp(prefix="test_run94_lock_"))
+        self._old_env = os.environ.get("RUN_TOP_LOCK_PATH")
+        self.temp_lock = self._tmpdir / ".run_top.lock"
+        os.environ["RUN_TOP_LOCK_PATH"] = str(self.temp_lock)
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop("RUN_TOP_LOCK_PATH", None)
+        else:
+            os.environ["RUN_TOP_LOCK_PATH"] = self._old_env
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+        real_after = REAL_LOCK.read_bytes() if REAL_LOCK.is_file() else None
+        self.assertEqual(real_after, self._real_lock_before, "Tests must never create or modify outputs/.run_top.lock")
+
     def test_01_already_complete_on_0956_50(self):
         rc = run94.run_pipeline("0956.50", dry_run=True)
         self.assertEqual(rc, 0)
@@ -31,7 +51,6 @@ class TestRunTopPipeline(unittest.TestCase):
         ledger = ROOT / "cache" / "api_usage.jsonl"
         before_lines = len(ledger.read_text(encoding="utf-8").splitlines()) if ledger.is_file() else 0
 
-        # Use 0502.00 (Accounting - not run yet, 92 unique PLOs) for dry-run check, clean up temp status if needed
         outdir = ROOT / "outputs" / "run_top_0502_00_v2"
         had_dir = outdir.exists()
         rc = run94.run_pipeline("0502.00", dry_run=True, max_cost=1.00)
@@ -46,46 +65,87 @@ class TestRunTopPipeline(unittest.TestCase):
         self.assertGreater(st["estimate"]["total_est_usd"], 0.0)
         self.assertLessEqual(st["estimate"]["total_est_usd"], 1.00)
 
-        # Clean up test directory if we created it
         if not had_dir:
-            import shutil
             shutil.rmtree(outdir, ignore_errors=True)
 
-    def test_03_live_lock_blocks_and_stale_lock_clears(self):
-        lock = run94.LOCK_PATH
+    def test_03_bad_schema_dead_pid_and_non_pipeline_pid_locks_cleared(self):
+        lock = self.temp_lock
+        # 1) bad_schema lock (missing started / invalid json) -> cleared, run proceeds
+        lock.write_text('{"top_code":"0956.50","pid":12345}', encoding="utf-8")
+        is_live, reason, _ = run94.validate_lock_file(lock)
+        self.assertFalse(is_live)
+        self.assertEqual(reason, "bad_schema")
+        rc_bad = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
+        self.assertEqual(rc_bad, 0)
         self.assertFalse(lock.exists())
-        try:
-            # Spawn a short-lived alive subprocess to hold a live PID
-            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
-            try:
-                lock.parent.mkdir(parents=True, exist_ok=True)
-                lock.write_text(json.dumps({
-                    "top_code": "0956.50",
-                    "pid": proc.pid,
-                    "started_at": run94.utc_now(),
-                }), encoding="utf-8")
-                # Force rerun bypasses already_complete check and must hit live lock -> exit 4
-                rc = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
-                self.assertEqual(rc, 4)
-            finally:
-                proc.terminate()
-                proc.wait(timeout=5)
-                lock.unlink(missing_ok=True)
 
-            # Stale lock with dead PID -> cleared automatically, returns 0 on dry_run
+        # 2) dead_pid lock -> cleared, run proceeds
+        lock.write_text(json.dumps({
+            "top_code": "0956.50",
+            "pid": 99999999,
+            "started": "2020-01-01T00:00:00Z",
+        }), encoding="utf-8")
+        is_live, reason, _ = run94.validate_lock_file(lock)
+        self.assertFalse(is_live)
+        self.assertEqual(reason, "dead_pid")
+        rc_dead = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
+        self.assertEqual(rc_dead, 0)
+        self.assertFalse(lock.exists())
+
+        # 3) live PID whose command line does NOT contain 94_run_top_pipeline.py -> cleared, run proceeds
+        proc_non_pipe = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+        try:
             lock.write_text(json.dumps({
                 "top_code": "0956.50",
-                "pid": 99999999,
-                "started_at": "2020-01-01T00:00:00Z",
+                "pid": proc_non_pipe.pid,
+                "started": run94.utc_now(),
             }), encoding="utf-8")
-            rc2 = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
-            self.assertEqual(rc2, 0)
+            is_live, reason, _ = run94.validate_lock_file(lock)
+            self.assertFalse(is_live)
+            self.assertEqual(reason, "pid_not_pipeline")
+            rc_non = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
+            self.assertEqual(rc_non, 0)
             self.assertFalse(lock.exists())
         finally:
+            proc_non_pipe.terminate()
+            proc_non_pipe.wait(timeout=5)
+
+    def test_04_live_pipeline_pid_blocks_with_exit_4_and_writes_full_lock_schema(self):
+        lock = self.temp_lock
+        # Spawn a live process whose command line contains 94_run_top_pipeline.py
+        proc_pipe = subprocess.Popen([sys.executable, "-c", "# 94_run_top_pipeline.py\nimport time; time.sleep(15)"])
+        try:
+            started_ts = run94.utc_now()
+            lock.write_text(json.dumps({
+                "top_code": "0502.00",
+                "pid": proc_pipe.pid,
+                "started": started_ts,
+                "host": "testhost",
+            }), encoding="utf-8")
+            is_live, reason, _ = run94.validate_lock_file(lock)
+            self.assertTrue(is_live)
+            self.assertEqual(reason, "live")
+
+            # Use 0502.00 temp dir or 0956.50 with force_rerun=True -> must exit 4
+            rc = run94.run_pipeline("0956.50", dry_run=True, force_rerun=True)
+            self.assertEqual(rc, 4)
+        finally:
+            proc_pipe.terminate()
+            proc_pipe.wait(timeout=5)
             lock.unlink(missing_ok=True)
 
-    def test_04_zero_plos_exits_2(self):
-        # 0614.20 has 1 Active COCI program, 0 programs with PLOs
+        # Also verify acquire_lock writes top_code, pid, started, and host
+        acquired, payload = run94.acquire_lock("0956.50")
+        try:
+            self.assertTrue(acquired)
+            for k in ("top_code", "pid", "started", "host"):
+                self.assertIn(k, payload)
+                self.assertTrue(payload[k])
+        finally:
+            run94.release_lock()
+        self.assertFalse(lock.exists())
+
+    def test_05_zero_plos_exits_2(self):
         outdir = ROOT / "outputs" / "run_top_0614_20_v2"
         had_dir = outdir.exists()
         try:
@@ -95,8 +155,10 @@ class TestRunTopPipeline(unittest.TestCase):
             self.assertEqual(st["status"], "no_plos")
         finally:
             if not had_dir:
-                import shutil
                 shutil.rmtree(outdir, ignore_errors=True)
+
+    def test_06_real_lock_file_guard(self):
+        self.assertFalse(REAL_LOCK.exists(), f"Real lock file must remain absent: {REAL_LOCK}")
 
 
 if __name__ == "__main__":

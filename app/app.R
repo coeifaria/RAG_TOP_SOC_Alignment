@@ -518,6 +518,7 @@ server <- function(input, output, session) {
   estimate_result_rv <- reactiveVal(NULL)
   run_status_rv <- reactiveVal(NULL)
   run_log_tail_rv <- reactiveVal(character(0))
+  run_failure_rv <- reactiveVal(NULL)
 
   selected_avail_row <- reactive({
     req(input$run_top_code)
@@ -527,6 +528,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$run_top_code, {
     estimate_result_rv(NULL)
+    run_failure_rv(NULL)
   }, ignoreInit = TRUE)
 
   output$run_top_meta_ui <- renderUI({
@@ -553,7 +555,7 @@ server <- function(input, output, session) {
     row <- selected_avail_row()
     est <- estimate_result_rv()
     cap <- as.numeric(input$run_max_cost %||% 1.00)
-    enabled <- can_enable_run(row, est, max_cost = cap, repo_root = REPO_ROOT) && is.null(active_proc())
+    enabled <- can_enable_run(row, est, max_cost = cap) && is.null(active_proc())
     if (enabled) {
       actionButton("run_top_btn", "Run", class = "btn-success")
     } else {
@@ -561,40 +563,93 @@ server <- function(input, output, session) {
     }
   })
 
+  launch_wrapper <- function(tc, dry_run, cap, force_flag, mode) {
+    run_failure_rv(NULL)
+    active_run_top(tc)
+    active_proc_mode(mode)
+    slug <- gsub("\\.", "_", tc)
+    log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
+    p <- tryCatch(
+      spawn_pipeline_process(REPO_ROOT, tc, dry_run = dry_run, max_cost = cap, force_rerun = force_flag),
+      error = function(e) {
+        run_failure_rv(list(
+          mode = mode,
+          top_code = tc,
+          exit_code = NA_integer_,
+          exit_meaning = "process start failed",
+          message = paste("Failed to start pipeline process:", conditionMessage(e)),
+          log_path = log_path
+        ))
+        active_proc(NULL)
+        active_proc_mode(NULL)
+        NULL
+      }
+    )
+    if (!is.null(p)) {
+      active_proc(p)
+    }
+  }
+
   observeEvent(input$estimate_top_btn, {
     row <- selected_avail_row()
     req(nrow(row) > 0)
-    if (as.integer(row$n_programs_with_plos[1]) <= 0L) {
-      showNotification("Cannot estimate: TOP has 0 programs with PLOs.", type = "error")
+    if (!is.null(active_proc())) {
+      run_failure_rv(list(
+        mode = "estimate",
+        top_code = row$top_code[1],
+        exit_code = NA_integer_,
+        exit_meaning = "active process",
+        message = "An Estimate or Run process started by this app session is still running.",
+        log_path = ""
+      ))
       return()
     }
-    if (!is.null(active_proc()) || lock_exists(REPO_ROOT)) {
-      showNotification("A pipeline run/estimate is currently locked or active.", type = "warning")
+    if (as.integer(row$n_programs_with_plos[1]) <= 0L) {
+      run_failure_rv(list(
+        mode = "estimate",
+        top_code = row$top_code[1],
+        exit_code = 2L,
+        exit_meaning = format_exit_meaning(2L),
+        message = "Cannot estimate: TOP has 0 programs with PLOs.",
+        log_path = ""
+      ))
       return()
     }
     tc <- row$top_code[1]
     cap <- as.numeric(input$run_max_cost %||% 1.00)
     force_flag <- isTRUE(input$run_force_rerun)
-    active_run_top(tc)
-    active_proc_mode("estimate")
-    p <- spawn_pipeline_process(REPO_ROOT, tc, dry_run = TRUE, max_cost = cap, force_rerun = force_flag)
-    active_proc(p)
+    launch_wrapper(tc, dry_run = TRUE, cap = cap, force_flag = force_flag, mode = "estimate")
   })
 
   observeEvent(input$run_top_btn, {
     row <- selected_avail_row()
     est <- estimate_result_rv()
     cap <- as.numeric(input$run_max_cost %||% 1.00)
-    if (!can_enable_run(row, est, max_cost = cap, repo_root = REPO_ROOT)) {
-      showNotification("Run disabled: estimate under cost cap and free lock required.", type = "warning")
+    if (!is.null(active_proc())) {
+      run_failure_rv(list(
+        mode = "run",
+        top_code = row$top_code[1],
+        exit_code = NA_integer_,
+        exit_meaning = "active process",
+        message = "A pipeline process started by this app session is still running.",
+        log_path = ""
+      ))
+      return()
+    }
+    if (!can_enable_run(row, est, max_cost = cap)) {
+      run_failure_rv(list(
+        mode = "run",
+        top_code = if (nrow(row) > 0) row$top_code[1] else "",
+        exit_code = NA_integer_,
+        exit_meaning = "precondition",
+        message = "Run disabled: run Estimate first and confirm estimated cost is under the cost cap.",
+        log_path = ""
+      ))
       return()
     }
     tc <- row$top_code[1]
     force_flag <- isTRUE(input$run_force_rerun)
-    active_run_top(tc)
-    active_proc_mode("run")
-    p <- spawn_pipeline_process(REPO_ROOT, tc, dry_run = FALSE, max_cost = cap, force_rerun = force_flag)
-    active_proc(p)
+    launch_wrapper(tc, dry_run = FALSE, cap = cap, force_flag = force_flag, mode = "run")
   })
 
   observe({
@@ -605,55 +660,99 @@ server <- function(input, output, session) {
     slug <- gsub("\\.", "_", tc)
     st_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_status.json")
     log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
+    stderr_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "processx_stderr.log")
+
+    st <- NULL
     if (file.exists(st_path)) {
       st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = TRUE), error = function(e) NULL)
       if (!is.null(st)) run_status_rv(st)
     }
+    lns <- character(0)
     if (file.exists(log_path)) {
       lns <- readLines(log_path, warn = FALSE, encoding = "UTF-8")
       run_log_tail_rv(utils::tail(lns, 20))
     }
+
     if (!p$is_alive()) {
       mode <- active_proc_mode()
+      exit_rc <- tryCatch(p$get_exit_status(), error = function(e) NA_integer_)
       active_proc(NULL)
       active_proc_mode(NULL)
-      if (file.exists(st_path)) {
-        st <- tryCatch(jsonlite::fromJSON(st_path, simplifyVector = TRUE), error = function(e) NULL)
-        if (!is.null(st)) {
-          run_status_rv(st)
-          if (identical(mode, "estimate")) {
-            estimate_result_rv(st)
-          } else if (identical(st$state, "done")) {
-            reload_app_data(select_slug = slug)
-          }
+
+      if (identical(exit_rc, 0L) && !is.null(st)) {
+        run_status_rv(st)
+        if (identical(mode, "estimate")) {
+          estimate_result_rv(st)
+        } else if (identical(st$state, "done")) {
+          reload_app_data(select_slug = slug)
         }
+      } else {
+        # Non-zero exit (or missing status): show failure in Estimate & Run Status panel
+        # If pipeline_log.txt didn't get updated on this error, still surface tail if it exists
+        if (length(lns) == 0 && file.exists(log_path)) {
+          lns <- readLines(log_path, warn = FALSE, encoding = "UTF-8")
+          run_log_tail_rv(utils::tail(lns, 20))
+        }
+        if (identical(exit_rc, 4L)) {
+          msg <- parse_lock_holder_message(REPO_ROOT, st = st, log_lines = lns)
+        } else if (!is.null(st) && !is.null(st$last_error) && nzchar(st$last_error)) {
+          msg <- st$last_error
+        } else if (file.exists(stderr_path)) {
+          err_lns <- readLines(stderr_path, warn = FALSE, encoding = "UTF-8")
+          msg <- if (length(err_lns) > 0) paste(utils::tail(err_lns, 5), collapse = " | ") else "Process exited with no status message."
+        } else {
+          msg <- "Process exited with no status message."
+        }
+        run_failure_rv(list(
+          mode = mode,
+          top_code = tc,
+          exit_code = exit_rc,
+          exit_meaning = format_exit_meaning(exit_rc),
+          message = msg,
+          log_path = log_path
+        ))
       }
     }
   })
 
   output$run_estimate_ui <- renderUI({
     est <- estimate_result_rv()
-    if (is.null(est)) {
-      return(div(class = "text-muted small", "Click 'Estimate' to run dry-run stages 1–3 before starting a paid run."))
+    fail <- run_failure_rv()
+    est_box <- if (is.null(est)) {
+      div(class = "text-muted small", "Click 'Estimate' to run dry-run stages 1–3 before starting a paid run.")
+    } else {
+      pf <- est$preflight %||% list()
+      e <- est$estimate %||% list()
+      gate <- pf$pool_gate %||% "unknown"
+      tagList(
+        div(
+          class = "small",
+          HTML(sprintf(
+            "<b>Status:</b> <code>%s</code> | <b>Programs w/ PLOs:</b> %s | <b>Unique PLOs:</b> %s | <b>Colleges:</b> %s | <b>Pool gate:</b> <code>%s</code><br><b>Panel size:</b> %s SOCs (exact=%s) | <b>Est. cost:</b> <b>$%.4f</b> (emb $%.5f + draw1 $%.4f + draw2 $%.4f)",
+            est$status %||% "", pf$programs_with_plos %||% "?", pf$unique_plos %||% "?",
+            pf$colleges %||% "?", gate, e$panel_size %||% "?", as.character(e$panel_exact %||% "?"),
+            as.numeric(e$total_est_usd %||% 0), as.numeric(e$embedding_est_usd %||% 0),
+            as.numeric(e$draw1_est_usd %||% 0), as.numeric(e$draw2_est_usd %||% 0)
+          ))
+        ),
+        if (identical(gate, "not_evaluable")) {
+          div(class = "alert alert-warning py-1 px-2 mt-1 small", "Thin or knowledge-worded PLO pool — suggestions rest on very little documented evidence.")
+        }
+      )
     }
-    pf <- est$preflight %||% list()
-    e <- est$estimate %||% list()
-    gate <- pf$pool_gate %||% "unknown"
-    tagList(
+    fail_box <- if (!is.null(fail)) {
       div(
-        class = "small",
-        HTML(sprintf(
-          "<b>Status:</b> <code>%s</code> | <b>Programs w/ PLOs:</b> %s | <b>Unique PLOs:</b> %s | <b>Colleges:</b> %s | <b>Pool gate:</b> <code>%s</code><br><b>Panel size:</b> %s SOCs (exact=%s) | <b>Est. cost:</b> <b>$%.4f</b> (emb $%.5f + draw1 $%.4f + draw2 $%.4f)",
-          est$status %||% "", pf$programs_with_plos %||% "?", pf$unique_plos %||% "?",
-          pf$colleges %||% "?", gate, e$panel_size %||% "?", as.character(e$panel_exact %||% "?"),
-          as.numeric(e$total_est_usd %||% 0), as.numeric(e$embedding_est_usd %||% 0),
-          as.numeric(e$draw1_est_usd %||% 0), as.numeric(e$draw2_est_usd %||% 0)
-        ))
-      ),
-      if (identical(gate, "not_evaluable")) {
-        div(class = "alert alert-warning py-1 px-2 mt-1 small", "Thin or knowledge-worded PLO pool — suggestions rest on very little documented evidence.")
-      }
-    )
+        class = "alert alert-danger py-2 px-3 mt-2 small",
+        tags$strong(sprintf("Failure (%s | exit %s): ", fail$mode %||% "run", fail$exit_meaning %||% "unknown")),
+        tags$span(fail$message %||% ""),
+        if (!is.null(fail$log_path) && nzchar(fail$log_path)) {
+          tagList(tags$br(), tags$span("Log: "), tags$code(fail$log_path))
+        }
+      )
+    } else {
+      NULL
+    }
+    tagList(est_box, fail_box)
   })
 
   observeEvent(input$open_new_top_suggestions, {
@@ -670,6 +769,7 @@ server <- function(input, output, session) {
     tc <- st$top %||% active_run_top() %||% ""
     slug <- gsub("\\.", "_", tc)
     log_path <- file.path(REPO_ROOT, "outputs", paste0("run_top_", slug, "_v2"), "pipeline_log.txt")
+    fail <- run_failure_rv()
     tagList(
       div(
         class = "small mb-2",
@@ -678,14 +778,14 @@ server <- function(input, output, session) {
           tc, st$stage %||% "", st$state %||% "", as.numeric(st$spend_usd %||% 0)
         ))
       ),
-      if (identical(st$state, "done")) {
+      if (identical(st$state, "done") && is.null(fail)) {
         div(
           class = "alert alert-success py-2 small",
           "Run complete! ",
           actionLink("open_new_top_suggestions", "Open Suggestions for this TOP",
                      onclick = "document.querySelector('a[data-value=Suggestions]').click();")
         )
-      } else if (identical(st$state, "failed")) {
+      } else if (identical(st$state, "failed") && is.null(fail)) {
         div(
           class = "alert alert-danger py-2 small",
           sprintf("Error: %s | Log: %s", st$last_error %||% "unknown error", log_path)
@@ -697,7 +797,10 @@ server <- function(input, output, session) {
   output$run_log_ui <- renderUI({
     lns <- run_log_tail_rv()
     if (length(lns) == 0) return(NULL)
-    tags$pre(class = "bg-dark text-light p-2 small", style = "max-height: 260px; overflow-y: auto;", paste(lns, collapse = "\n"))
+    tagList(
+      tags$div(class = "small fw-semibold mb-1", "Last 20 lines of pipeline_log.txt:"),
+      tags$pre(class = "bg-dark text-light p-2 small", style = "max-height: 260px; overflow-y: auto;", paste(lns, collapse = "\n"))
+    )
   })
 }
 
