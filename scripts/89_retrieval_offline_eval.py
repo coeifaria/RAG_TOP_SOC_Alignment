@@ -69,7 +69,29 @@ def compute_ranks_for_template(
     titles: dict[str, str],
 ) -> list[dict]:
     slug = top_code.replace(".", "_")
-    td = m88.extract_top_programs_and_plos(top_code)
+    # Prefer the frozen run_top_<slug>_v2/top_unique_plos.csv snapshot when present so offline
+    # evaluation of the saved baseline runs stays deterministic if catalog CSVs are updated later.
+    frozen_uniq_path = ROOT / "outputs" / f"run_top_{slug}_v2" / "top_unique_plos.csv"
+    if frozen_uniq_path.is_file():
+        with frozen_uniq_path.open(encoding="utf-8-sig", newline="") as fh:
+            frozen_rows = list(csv.DictReader(fh))
+        coci_all = m88.rd_csv(m88.COCI_CSV)
+        coci_top_all = [r for r in coci_all if (r.get("TOP CODE") or "").strip().startswith(top_code)]
+        top_title = m88.get_top_title(coci_top_all, top_code)
+        td = {
+            "top_code": top_code,
+            "top_title": top_title,
+            "unique_plos": [
+                {
+                    "objective_id": r["objective_id"],
+                    "objective_number": r.get("objective_number", ""),
+                    "text": r["text"],
+                }
+                for r in frozen_rows
+            ],
+        }
+    else:
+        td = m88.extract_top_programs_and_plos(top_code)
     queries = m88.build_queries(td, query_template)
     keys, vecs, _ = m88.load_embedding_cache_ro(m88.EMBEDDING_MODEL)
     key_row = {k: i for i, k in enumerate(keys)}
